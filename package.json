@@ -1,4 +1,3 @@
-
 {
   "name": "demon-city-ia",
   "version": "1.0.0",
@@ -10,6 +9,7 @@
     "start": "node server.js"
   },
   "dependencies": {
-    "express": "^5.1.0"
+    "express": "^5.1.0",
+    "pg": "^8.16.3"
   }
 }
