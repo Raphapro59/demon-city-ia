@@ -42,13 +42,28 @@ console.warn("DATABASE_URL absent : conversations persistantes désactivées.");
 return false;
 }
 
-await pool.query(CREATE TABLE IF NOT EXISTS conversations (   id UUID PRIMARY KEY,   owner_id TEXT NOT NULL,   title VARCHAR(120) NOT NULL DEFAULT 'Nouvelle discussion',   pinned BOOLEAN NOT NULL DEFAULT FALSE,   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()   ));
+await pool.query(`CREATE TABLE IF NOT EXISTS conversations (
+  id UUID PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  title VARCHAR(120) NOT NULL DEFAULT 'Nouvelle discussion',
+  pinned BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+)`);
 
-await pool.query(CREATE INDEX IF NOT EXISTS conversations_owner_updated_idx   ON conversations (owner_id, updated_at DESC));
+await pool.query(`CREATE INDEX IF NOT EXISTS conversations_owner_updated_idx
+  ON conversations (owner_id, updated_at DESC)`);
 
-await pool.query(CREATE TABLE IF NOT EXISTS conversation_messages (   id UUID PRIMARY KEY,   conversation_id UUID NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,   role VARCHAR(20) NOT NULL CHECK (role IN ('user','assistant')),   content TEXT NOT NULL,   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()   ));
+await pool.query(`CREATE TABLE IF NOT EXISTS conversation_messages (
+  id UUID PRIMARY KEY,
+  conversation_id UUID NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  role VARCHAR(20) NOT NULL CHECK (role IN ('user','assistant')),
+  content TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+)`);
 
-await pool.query(CREATE INDEX IF NOT EXISTS conversation_messages_conversation_created_idx   ON conversation_messages (conversation_id, created_at ASC));
+await pool.query(`CREATE INDEX IF NOT EXISTS conversation_messages_conversation_created_idx
+  ON conversation_messages (conversation_id, created_at ASC)`);
 
 databaseReady = true;
 console.log("PostgreSQL connecté : conversations persistantes activées.");
@@ -345,7 +360,7 @@ const signature = signSession(id);
 
 res.setHeader(
 "Set-Cookie",
-${COOKIE_NAME}=${id}.${signature}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=86400
+`${COOKIE_NAME}=${id}.${signature}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=86400`
 );
 
 res.json({ success: true });
@@ -367,7 +382,7 @@ for (const [actionId, action] of pendingActions) {
 
 res.setHeader(
 "Set-Cookie",
-${COOKIE_NAME}=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0
+`${COOKIE_NAME}=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0`
 );
 
 res.json({ success: true });
@@ -541,7 +556,7 @@ Ne prétends jamais avoir accès à des fonctions non disponibles.
 // Configuration Falix
 function getFalixConfig() {
 const apiKey = process.env.FALIX_API_KEY;
-const serverId = process.env.FALIX_SERVER_ID || "3574991";
+const serverId = process.env.FALIX_SERVER_ID || "3593477";
 
 if (!apiKey || !serverId) {
 throw new Error("Configuration Falix incomplète.");
@@ -580,11 +595,11 @@ async function falixRequest(endpoint, options = {}) {
 const { apiKey } = getFalixConfig();
 
 const response = await fetch(
-https://client.falixnodes.net/api/v2${endpoint},
+`https://client.falixnodes.net/api/v2${endpoint}`,
 {
 ...options,
 headers: {
-Authorization: Bearer ${apiKey},
+Authorization: `Bearer ${apiKey}`,
 ...(options.body ? { "Content-Type": "application/json" } : {}),
 ...options.headers
 },
@@ -598,7 +613,7 @@ if (!response.ok) {
 const message =
 result.error?.message ||
 result.message ||
-Erreur Falix (${response.status});
+`Erreur Falix (${response.status})`;
 
 const error = new Error(message);  
 error.status = response.status;  
@@ -612,7 +627,7 @@ return result.data;
 
 function serverEndpoint(pathname) {
 const { serverId } = getFalixConfig();
-return /servers/${encodeURIComponent(serverId)}${pathname};
+return `/servers/${encodeURIComponent(serverId)}${pathname}`;
 }
 
 // Statut réel
@@ -800,7 +815,7 @@ limit: "100",
 offset: "0"
 });
 
-return await falixRequest(serverEndpoint(/files?${params}));
+return await falixRequest(serverEndpoint(`/files?${params}`));
 }
 
 // Lire un fichier texte
@@ -820,7 +835,7 @@ length: "65536"
 });
 
 return await falixRequest(
-serverEndpoint(/files/content?${params})
+serverEndpoint(`/files/content?${params}`)
 );
 }
 
@@ -876,7 +891,7 @@ if (typeof command !== "string") {
 throw new Error("Commande invalide.");
 }
 
-const cleaned = command.trim().replace(/^/+/, "");
+const cleaned = command.trim().replace(/^\/+/, "");
 
 if (!cleaned || cleaned.length > 300) {
 throw new Error("La commande doit contenir entre 1 et 300 caractères.");
@@ -896,7 +911,7 @@ throw new Error("Utilise l'outil de contrôle du serveur pour cette action.");
 return createPendingAction(sessionId, {
 type: "command",
 command: cleaned,
-label: Commande Minecraft : ${cleaned}
+label: `Commande Minecraft : ${cleaned}`
 });
 }
 
@@ -941,7 +956,7 @@ return createPendingAction(sessionId, {
 type: "write_file",
 filePath,
 content,
-label: Modifier le fichier : ${filePath}
+label: `Modifier le fichier : ${filePath}`
 });
 }
 // Interpréter les marqueurs DemonScript
@@ -964,7 +979,7 @@ signal: powers[value]
 };
 }
 
-const commandMatch = value.match(/^《{/([^{}\r\n]+)}$/);
+const commandMatch = value.match(/^《\{\/([^{}\r\n]+)\}$/);
 
 if (commandMatch) {
 return {
@@ -1123,7 +1138,7 @@ width > DEMONCODE_MAX_WIDTH ||
 height > DEMONCODE_MAX_HEIGHT
 ) {
 throw new Error(
-Les dimensions maximales sont ${DEMONCODE_MAX_WIDTH} × ${DEMONCODE_MAX_HEIGHT} pixels.
+`Les dimensions maximales sont ${DEMONCODE_MAX_WIDTH} × ${DEMONCODE_MAX_HEIGHT} pixels.`
 );
 }
 
@@ -1141,7 +1156,7 @@ const pixelLines = lines.slice(2).filter(line => line.trim() !== "");
 
 if (pixelLines.length !== height) {
 throw new Error(
-Hauteur incorrecte : ${height} lignes attendues, ${pixelLines.length} trouvées.
+`Hauteur incorrecte : ${height} lignes attendues, ${pixelLines.length} trouvées.`
 );
 }
 
@@ -1474,7 +1489,10 @@ if (!requireDatabase(res)) return;
 
 try {
 const result = await pool.query(
-SELECT id, title, pinned, created_at, updated_at   FROM conversations   WHERE owner_id = $1   ORDER BY pinned DESC, updated_at DESC,
+`SELECT id, title, pinned, created_at, updated_at
+   FROM conversations
+   WHERE owner_id = $1
+   ORDER BY pinned DESC, updated_at DESC`,
 [req.ownerId]
 );
 
@@ -1650,7 +1668,9 @@ if (!requireDatabase(res)) return;
 
 try {
 const result = await pool.query(
-DELETE FROM conversations   WHERE id = $1 AND owner_id = $2   RETURNING id,
+`DELETE FROM conversations
+   WHERE id = $1 AND owner_id = $2
+   RETURNING id`,
 [req.params.id, req.ownerId]
 );
 
@@ -1692,7 +1712,7 @@ const response = await fetch(
 method: "POST",
 headers: {
 "Content-Type": "application/json",
-Authorization: Bearer ${apiKey}
+Authorization: `Bearer ${apiKey}`
 },
 body: JSON.stringify({
 model: process.env.GROQ_MODEL || "openai/gpt-oss-120b",
