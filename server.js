@@ -14,19 +14,34 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(__dirname, "public");
 
 app.set("trust proxy", 1);
+app.disable("x-powered-by");
 app.use(express.json({ limit: "2mb" }));
 
-const pool = process.env.DATABASE_URL ? new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl: process.env.DATABASE_SSL === "true"
-    ? { rejectUnauthorized: false }
-    : undefined,
-  max: 5,
-  idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 10000
-}) : null;
+// ================================
+// POSTGRESQL
+// ================================
+
+const pool = process.env.DATABASE_URL
+  ? new Pool({
+      connectionString: process.env.DATABASE_URL,
+      ssl: process.env.DATABASE_SSL === "true"
+        ? { rejectUnauthorized: false }
+        : undefined,
+      max: 5,
+      idleTimeoutMillis: 30000,
+      connectionTimeoutMillis: 10000
+    })
+  : null;
 
 let databaseReady = false;
+
+function securityConfigured() {
+  return Boolean(
+    process.env.SITE_PASSWORD &&
+    process.env.SESSION_SECRET &&
+    process.env.SESSION_SECRET.length >= 32
+  );
+}
 
 function getOwnerId() {
   if (!securityConfigured()) {
@@ -45,31 +60,41 @@ async function initializeDatabase() {
     return false;
   }
 
-  await pool.query(`CREATE TABLE IF NOT EXISTS conversations (
-    id UUID PRIMARY KEY,
-    owner_id TEXT NOT NULL,
-    title VARCHAR(120) NOT NULL DEFAULT 'Nouvelle discussion',
-    pinned BOOLEAN NOT NULL DEFAULT FALSE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-  )`);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS conversations (
+      id UUID PRIMARY KEY,
+      owner_id TEXT NOT NULL,
+      title VARCHAR(120) NOT NULL DEFAULT 'Nouvelle discussion',
+      pinned BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
 
-  await pool.query(`CREATE INDEX IF NOT EXISTS conversations_owner_updated_idx
-    ON conversations (owner_id, updated_at DESC)`);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS conversations_owner_updated_idx
+    ON conversations (owner_id, updated_at DESC)
+  `);
 
-  await pool.query(`CREATE TABLE IF NOT EXISTS conversation_messages (
-    id UUID PRIMARY KEY,
-    conversation_id UUID NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-    role VARCHAR(20) NOT NULL CHECK (role IN ('user','assistant')),
-    content TEXT NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-  )`);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS conversation_messages (
+      id UUID PRIMARY KEY,
+      conversation_id UUID NOT NULL
+        REFERENCES conversations(id) ON DELETE CASCADE,
+      role VARCHAR(20) NOT NULL
+        CHECK (role IN ('user','assistant')),
+      content TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
 
-  await pool.query(`CREATE INDEX IF NOT EXISTS conversation_messages_conversation_created_idx
-    ON conversation_messages (conversation_id, created_at ASC)`);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS conversation_messages_conversation_created_idx
+    ON conversation_messages (conversation_id, created_at ASC)
+  `);
 
   databaseReady = true;
-  console.log("PostgreSQL connecté : conversations persistantes activées.");
+  console.log("PostgreSQL connecté.");
   return true;
 }
 
@@ -81,6 +106,7 @@ function requireDatabase(res) {
     });
     return false;
   }
+
   return true;
 }
 
@@ -100,10 +126,14 @@ async function createConversation(ownerId) {
   }
 
   const id = crypto.randomUUID();
+
   const result = await pool.query(
-    "INSERT INTO conversations (id,owner_id,title) VALUES ($1,$2,'Nouvelle discussion') RETURNING id,title,pinned,created_at,updated_at",
+    `INSERT INTO conversations (id,owner_id,title)
+     VALUES ($1,$2,'Nouvelle discussion')
+     RETURNING id,title,pinned,created_at,updated_at`,
     [id, ownerId]
   );
+
   return result.rows[0];
 }
 
@@ -111,7 +141,8 @@ async function getOwnedConversation(ownerId, id) {
   if (!isValidConversationId(id)) return null;
 
   const result = await pool.query(
-    "SELECT id,title,pinned,created_at,updated_at FROM conversations WHERE id=$1 AND owner_id=$2",
+    `SELECT id,title,pinned,created_at,updated_at
+     FROM conversations WHERE id=$1 AND owner_id=$2`,
     [id, ownerId]
   );
 
@@ -120,7 +151,10 @@ async function getOwnedConversation(ownerId, id) {
 
 async function getConversationHistory(id) {
   const result = await pool.query(
-    "SELECT role,content FROM conversation_messages WHERE conversation_id=$1 ORDER BY created_at DESC LIMIT 20",
+    `SELECT role,content
+     FROM conversation_messages
+     WHERE conversation_id=$1
+     ORDER BY created_at DESC LIMIT 20`,
     [id]
   );
 
@@ -134,19 +168,27 @@ async function saveConversationExchange(ownerId, id, userMessage, assistantMessa
     await client.query("BEGIN");
 
     const owned = await client.query(
-      "SELECT id,title FROM conversations WHERE id=$1 AND owner_id=$2 FOR UPDATE",
+      `SELECT id,title FROM conversations
+       WHERE id=$1 AND owner_id=$2 FOR UPDATE`,
       [id, ownerId]
     );
 
-    if (!owned.rows.length) throw new Error("Conversation introuvable.");
+    if (!owned.rows.length) {
+      throw new Error("Conversation introuvable.");
+    }
 
     await client.query(
-      "INSERT INTO conversation_messages (id,conversation_id,role,content) VALUES ($1,$2,'user',$3),($4,$2,'assistant',$5)",
+      `INSERT INTO conversation_messages
+       (id,conversation_id,role,content)
+       VALUES
+       ($1,$2,'user',$3),
+       ($4,$2,'assistant',$5)`,
       [crypto.randomUUID(), id, userMessage, crypto.randomUUID(), assistantMessage]
     );
 
     if (owned.rows[0].title === "Nouvelle discussion") {
-      const title = userMessage.replace(/\s+/g, " ").trim().slice(0, 55) || "Nouvelle discussion";
+      const title = userMessage.replace(/\s+/g, " ").trim().slice(0, 55)
+        || "Nouvelle discussion";
 
       await client.query(
         "UPDATE conversations SET title=$1,updated_at=NOW() WHERE id=$2",
@@ -168,7 +210,10 @@ async function saveConversationExchange(ownerId, id, userMessage, assistantMessa
   }
 }
 
-// Stockage temporaire des sessions et actions
+// ================================
+// SESSIONS ET SÉCURITÉ
+// ================================
+
 const sessions = new Map();
 const loginAttempts = new Map();
 const pendingActions = new Map();
@@ -177,19 +222,9 @@ const SESSION_DURATION = 24 * 60 * 60 * 1000;
 const ACTION_DURATION = 2 * 60 * 1000;
 const COOKIE_NAME = "dcia_session";
 
-// Configuration DemonCode
 const DEMONCODE_MAX_WIDTH = 256;
 const DEMONCODE_MAX_HEIGHT = 256;
 const DEMONCODE_MAX_LENGTH = 1800000;
-
-// Sécurité
-function securityConfigured() {
-  return Boolean(
-    process.env.SITE_PASSWORD &&
-    process.env.SESSION_SECRET &&
-    process.env.SESSION_SECRET.length >= 32
-  );
-}
 
 function signSession(id) {
   return crypto
@@ -210,7 +245,12 @@ function getSession(req) {
   if (!cookie) return null;
 
   const value = cookie.substring(COOKIE_NAME.length + 1);
-  const [id, signature] = value.split(".");
+  const separator = value.lastIndexOf(".");
+
+  if (separator <= 0) return null;
+
+  const id = value.slice(0, separator);
+  const signature = value.slice(separator + 1);
 
   if (!id || !signature) return null;
 
@@ -240,7 +280,10 @@ function getSession(req) {
   return { id, session };
 }
 
-// Page de connexion
+// ================================
+// PAGE DE CONNEXION
+// ================================
+
 const loginPage = `<!doctype html>
 <html lang="fr">
 <head>
@@ -259,6 +302,7 @@ label{display:block;font-size:12px;margin-bottom:8px;color:#d8cbd4}
 input{width:100%;padding:13px;border:1px solid #51404b;border-radius:10px;background:#171316;color:white;outline:none}
 input:focus{border-color:#c33562}
 button{width:100%;margin-top:14px;padding:13px;border:0;border-radius:10px;background:#a92750;color:white;font-weight:700;cursor:pointer}
+button:disabled{opacity:.6}
 #error{color:#ff829c;font-size:12px;margin-top:12px;min-height:18px}
 </style>
 </head>
@@ -279,19 +323,24 @@ const form=document.getElementById("loginForm");
 const input=document.getElementById("password");
 const error=document.getElementById("error");
 const button=document.getElementById("submit");
+
 form.addEventListener("submit",async event=>{
   event.preventDefault();
   button.disabled=true;
   error.textContent="";
+
   try{
     const response=await fetch("/auth/login",{
       method:"POST",
       headers:{"Content-Type":"application/json"},
       body:JSON.stringify({password:input.value})
     });
+
     const data=await response.json();
+
     if(!response.ok)throw new Error(data.error||"Connexion refusée.");
-    location.href="/";
+
+    location.replace("/");
   }catch(err){
     error.textContent=err.message;
   }finally{
@@ -302,9 +351,9 @@ form.addEventListener("submit",async event=>{
 </body>
 </html>`;
 
-// Routes de connexion
 app.get("/login", (req, res) => {
   if (getSession(req)) return res.redirect("/");
+  res.setHeader("Cache-Control", "no-store");
   res.type("html").send(loginPage);
 });
 
@@ -352,7 +401,10 @@ app.post("/auth/login", (req, res) => {
   if (!crypto.timingSafeEqual(expected, received)) {
     attempts.count++;
     loginAttempts.set(ip, attempts);
-    return res.status(401).json({ error: "Mot de passe incorrect." });
+
+    return res.status(401).json({
+      error: "Mot de passe incorrect."
+    });
   }
 
   loginAttempts.delete(ip);
@@ -363,11 +415,9 @@ app.post("/auth/login", (req, res) => {
     expiresAt: Date.now() + SESSION_DURATION
   });
 
-  const signature = signSession(id);
-
   res.setHeader(
     "Set-Cookie",
-    `${COOKIE_NAME}=${id}.${signature}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=86400`
+    `${COOKIE_NAME}=${id}.${signSession(id)}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=86400`
   );
 
   res.json({ success: true });
@@ -395,28 +445,69 @@ app.post("/auth/logout", (req, res) => {
 });
 
 // ================================
-// FICHIERS PUBLICS POUR LA PWA
+// FICHIERS PWA PUBLICS
 // ================================
 
-// Ces fichiers doivent être accessibles avant la protection par mot de passe.
-function sendPwaFile(filename) {
-  return (req, res, next) => {
+// Ces routes sont volontairement AVANT le middleware d'authentification.
+// Elles ne rendent publics que les fichiers nécessaires à l'installation.
+
+function sendPwaFile(filename, contentType) {
+  return (req, res) => {
+    res.setHeader("Content-Type", contentType);
+    res.setHeader("Cache-Control", "no-cache");
+
     res.sendFile(path.join(publicDir, filename), error => {
-      if (error) next(error);
+      if (error) {
+        console.error(`Erreur fichier PWA ${filename}:`, error.message);
+
+        if (!res.headersSent) {
+          res.status(error.statusCode || 404).send("Fichier PWA introuvable.");
+        }
+      }
     });
   };
 }
 
-app.get("/manifest.json", sendPwaFile("manifest.json"));
-app.get("/icon-192.png", sendPwaFile("icon-192.png"));
-app.get("/icon-512.png", sendPwaFile("icon-512.png"));
-app.get("/apple-touch-icon.png", sendPwaFile("apple-touch-icon.png"));
-app.get("/service-worker.js", (req, res, next) => {
+app.get(
+  "/manifest.json",
+  sendPwaFile("manifest.json", "application/manifest+json")
+);
+
+app.get(
+  "/icon-192.png",
+  sendPwaFile("icon-192.png", "image/png")
+);
+
+app.get(
+  "/icon-512.png",
+  sendPwaFile("icon-512.png", "image/png")
+);
+
+app.get(
+  "/apple-touch-icon.png",
+  sendPwaFile("apple-touch-icon.png", "image/png")
+);
+
+app.get("/service-worker.js", (req, res) => {
   res.setHeader("Service-Worker-Allowed", "/");
-  sendPwaFile("service-worker.js")(req, res, next);
+  res.setHeader("Content-Type", "application/javascript");
+  res.setHeader("Cache-Control", "no-cache");
+
+  res.sendFile(path.join(publicDir, "service-worker.js"), error => {
+    if (error) {
+      console.error("Erreur service worker:", error.message);
+
+      if (!res.headersSent) {
+        res.status(error.statusCode || 404).send("Service worker introuvable.");
+      }
+    }
+  });
 });
 
-// Protéger les routes privées
+// ================================
+// PROTECTION DES ROUTES PRIVÉES
+// ================================
+
 app.use((req, res, next) => {
   const current = getSession(req);
 
@@ -435,7 +526,9 @@ app.use((req, res, next) => {
     return next();
   }
 
-  if (req.accepts("html")) return res.redirect("/login");
+  if (req.accepts("html")) {
+    return res.redirect("/login");
+  }
 
   return res.status(401).json({
     success: false,
@@ -445,12 +538,20 @@ app.use((req, res, next) => {
 
 // Site privé
 app.get("/", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   res.sendFile(path.join(publicDir, "index.html"));
 });
 
-app.use(express.static(publicDir));
+// Les autres fichiers du site restent protégés.
+app.use(express.static(publicDir, {
+  index: false,
+  fallthrough: true
+}));
 
-// Instructions du cerveau Demon City IA
+// ================================
+// PROMPT DEMON CITY IA
+// ================================
+
 const SYSTEM_PROMPT = `
 Tu es Demon City IA, l'assistant officiel du serveur Minecraft Demon City.
 
@@ -517,8 +618,7 @@ RÈGLES STRICTES DE COMPTAGE :
 10. Ne remplace jamais des pixels par des points de suspension.
 11. Ne raccourcis jamais le code avec des expressions comme
     "les autres pixels sont identiques".
-12. Vérifie mentalement le nombre de pixels de chaque ligne
-    et le nombre total de lignes avant de répondre.
+12. Vérifie le nombre de pixels de chaque ligne et le nombre total de lignes.
 
 TAILLE DES IMAGES :
 
@@ -529,30 +629,19 @@ Ne dépasse jamais 256x256 pixels.
 CRÉATION D'IMAGES :
 
 Quand l'utilisateur demande de créer, dessiner ou générer une image :
-
 - Génère directement du DemonCode valide.
-- Choisis une résolution adaptée à la complexité du dessin.
-- Produis une image complète, sans pixels manquants.
-- Utilise les couleurs RGB ou RGBA.
-- Place le code dans un bloc de code identifié demoncode.
+- Choisis une résolution adaptée.
+- Produis une image complète.
+- Utilise RGB ou RGBA.
+- Place le code dans un bloc identifié demoncode.
 - N'ajoute pas d'explications à l'intérieur du bloc.
-
-IMPORTANT :
-Avant de produire le code, calcule le nombre de pixels nécessaire.
-Pour une image de 8x8, il faut exactement 64 pixels :
-8 lignes de 8 pixels.
-Pour une image de 16x16, il faut exactement 256 pixels :
-16 lignes de 16 pixels.
-
-Ne prétends jamais qu'une image est valide si les dimensions
-et le nombre de pixels ne correspondent pas.
 
 Ne confonds jamais DemonCode et DemonScript.
 
 OUTILS :
 
 - get_server_status : consulter le statut réel du serveur Falix.
-- get_console_log : lire les dernières lignes de la console Falix en direct.
+- get_console_log : lire les dernières lignes de la console Falix.
 - prepare_server_command : préparer une commande Minecraft.
 - prepare_server_power : préparer start, stop ou restart.
 - list_server_files : explorer les dossiers Falix.
@@ -569,7 +658,6 @@ Pour démarrer, arrêter ou redémarrer, utilise DemonScript.
 Ne remplace jamais ces actions par une commande Minecraft.
 
 FICHIERS :
-Utilise les outils de lecture et d'exploration.
 Les modifications doivent toujours attendre la validation de l'utilisateur.
 Ne supprime jamais un fichier sans autorisation explicite.
 
@@ -583,7 +671,10 @@ Ne révèle jamais les clés API, mots de passe ou secrets.
 Ne prétends jamais avoir accès à des fonctions non disponibles.
 `;
 
-// Configuration Falix
+// ================================
+// CONFIGURATION FALIX
+// ================================
+
 function getFalixConfig() {
   const apiKey = process.env.FALIX_API_KEY;
   const serverId = process.env.FALIX_SERVER_ID || "3593477";
@@ -595,7 +686,6 @@ function getFalixConfig() {
   return { apiKey, serverId };
 }
 
-// Extraire un lien de vérification officiel Falix
 function getFalixActionUrl(result) {
   const candidates = [
     result?.error?.action_url,
@@ -612,14 +702,15 @@ function getFalixActionUrl(result) {
         url.hostname === "falixnodes.net" ||
         url.hostname.endsWith(".falixnodes.net");
 
-      if (url.protocol === "https:" && officialHost) return url.href;
+      if (url.protocol === "https:" && officialHost) {
+        return url.href;
+      }
     } catch {}
   }
 
   return null;
 }
 
-// Fonction commune pour appeler Falix
 async function falixRequest(endpoint, options = {}) {
   const { apiKey } = getFalixConfig();
 
@@ -658,7 +749,6 @@ function serverEndpoint(pathname) {
   return `/servers/${encodeURIComponent(serverId)}${pathname}`;
 }
 
-// Statut réel
 async function getFalixStatus() {
   const server = await falixRequest(
     serverEndpoint("/console/status")
@@ -674,7 +764,6 @@ async function getFalixStatus() {
   };
 }
 
-// Lire la console Falix en direct
 async function getFalixLogs() {
   if (typeof globalThis.WebSocket !== "function") {
     throw new Error(
@@ -709,6 +798,10 @@ async function getFalixLogs() {
     let finished = false;
     let collectionTimer = null;
 
+    const connectionTimer = setTimeout(() => {
+      finish(new Error("Délai dépassé lors de la connexion à la console Falix."));
+    }, 12000);
+
     function finish(error = null) {
       if (finished) return;
       finished = true;
@@ -720,8 +813,9 @@ async function getFalixLogs() {
         ws.close();
       } catch {}
 
-      if (error) reject(error);
-      else {
+      if (error) {
+        reject(error);
+      } else {
         resolve({
           source: "websocket",
           live: true,
@@ -730,10 +824,6 @@ async function getFalixLogs() {
         });
       }
     }
-
-    const connectionTimer = setTimeout(() => {
-      finish(new Error("Délai dépassé lors de la connexion à la console Falix."));
-    }, 12000);
 
     ws.addEventListener("open", () => {
       ws.send(JSON.stringify({
@@ -791,7 +881,6 @@ async function getFalixLogs() {
   });
 }
 
-// Envoyer une commande Minecraft
 async function sendFalixCommand(command) {
   const data = await falixRequest(
     serverEndpoint("/commands"),
@@ -808,7 +897,6 @@ async function sendFalixCommand(command) {
   };
 }
 
-// Contrôle du serveur
 async function powerFalixServer(signal) {
   if (!["start", "stop", "restart"].includes(signal)) {
     throw new Error("Action serveur non autorisée.");
@@ -826,7 +914,6 @@ async function powerFalixServer(signal) {
   return { accepted: true, signal, result: data };
 }
 
-// Explorer un dossier
 async function listFalixFiles(directory = "/") {
   if (
     typeof directory !== "string" ||
@@ -845,7 +932,6 @@ async function listFalixFiles(directory = "/") {
   return await falixRequest(serverEndpoint(`/files?${params}`));
 }
 
-// Lire un fichier texte
 async function readFalixFile(filePath) {
   if (
     typeof filePath !== "string" ||
@@ -866,7 +952,6 @@ async function readFalixFile(filePath) {
   );
 }
 
-// Écrire un fichier
 async function writeFalixFile(filePath, content) {
   if (
     typeof filePath !== "string" ||
@@ -894,7 +979,10 @@ async function writeFalixFile(filePath, content) {
   );
 }
 
-// Préparer une action avec expiration
+// ================================
+// ACTIONS EN ATTENTE
+// ================================
+
 function createPendingAction(sessionId, action) {
   const actionId = crypto.randomBytes(24).toString("base64url");
   const expiresAt = Date.now() + ACTION_DURATION;
@@ -912,7 +1000,6 @@ function createPendingAction(sessionId, action) {
   };
 }
 
-// Préparer une commande Minecraft
 function prepareCommand(sessionId, command) {
   if (typeof command !== "string") {
     throw new Error("Commande invalide.");
@@ -942,7 +1029,6 @@ function prepareCommand(sessionId, command) {
   });
 }
 
-// Préparer le contrôle Falix
 function preparePower(sessionId, signal) {
   if (!["start", "stop", "restart"].includes(signal)) {
     throw new Error("Action serveur invalide.");
@@ -961,7 +1047,6 @@ function preparePower(sessionId, signal) {
   });
 }
 
-// Préparer une modification de fichier
 function prepareFileWrite(sessionId, filePath, content) {
   if (
     typeof content !== "string" ||
@@ -987,7 +1072,6 @@ function prepareFileWrite(sessionId, filePath, content) {
   });
 }
 
-// Interpréter les marqueurs DemonScript
 function parseDemonScript(content) {
   if (typeof content !== "string") return null;
 
@@ -1000,10 +1084,7 @@ function parseDemonScript(content) {
   };
 
   if (Object.hasOwn(powers, value)) {
-    return {
-      type: "power",
-      signal: powers[value]
-    };
+    return { type: "power", signal: powers[value] };
   }
 
   const commandMatch = value.match(/^《\{\/([^{}\r\n]+)\}$/);
@@ -1018,7 +1099,6 @@ function parseDemonScript(content) {
   return null;
 }
 
-// Créer l'action DemonScript en attente
 function prepareDemonScript(sessionId, script) {
   if (script.type === "power") {
     return preparePower(sessionId, script.signal);
@@ -1031,7 +1111,7 @@ function prepareDemonScript(sessionId, script) {
   throw new Error("Instruction DemonScript inconnue.");
 }
 
-// Confirmation d'une action
+// Confirmer une action
 app.post("/actions/confirm", async (req, res) => {
   const actionId = req.body?.actionId;
 
@@ -1102,7 +1182,7 @@ app.post("/actions/confirm", async (req, res) => {
   }
 });
 
-// Refuser une action
+// Annuler une action
 app.post("/actions/cancel", (req, res) => {
   const actionId = req.body?.actionId;
 
@@ -1131,7 +1211,7 @@ app.post("/actions/cancel", (req, res) => {
 });
 
 // ================================
-// MOTEUR DEMONCODE : TEXTE VERS PNG
+// MOTEUR DEMONCODE : PNG
 // ================================
 
 function parseDemonCode(source) {
@@ -1218,7 +1298,6 @@ function parseDemonCode(source) {
   return { width, height, format, channels, pixels };
 }
 
-// Calculer le CRC32 nécessaire au format PNG
 const crcTable = new Uint32Array(256);
 
 for (let n = 0; n < 256; n++) {
@@ -1241,7 +1320,6 @@ function crc32(buffer) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-// Créer un bloc PNG
 function pngChunk(type, data) {
   const typeBuffer = Buffer.from(type, "ascii");
   const length = Buffer.alloc(4);
@@ -1254,7 +1332,6 @@ function pngChunk(type, data) {
   return Buffer.concat([length, typeBuffer, data, crc]);
 }
 
-// Encoder les pixels en véritable fichier PNG
 function encodeDemonCodePng(image) {
   const { width, height, format, channels, pixels } = image;
   const colorType = format === "RGB" ? 2 : 6;
@@ -1264,9 +1341,6 @@ function encodeDemonCodePng(image) {
   ihdr.writeUInt32BE(height, 4);
   ihdr[8] = 8;
   ihdr[9] = colorType;
-  ihdr[10] = 0;
-  ihdr[11] = 0;
-  ihdr[12] = 0;
 
   const rowLength = 1 + width * channels;
   const raw = Buffer.alloc(rowLength * height);
@@ -1291,24 +1365,17 @@ function encodeDemonCodePng(image) {
     137, 80, 78, 71, 13, 10, 26, 10
   ]);
 
-  const ihdrChunk = pngChunk("IHDR", ihdr);
-  const idatChunk = pngChunk("IDAT", deflateSync(raw));
-  const iendChunk = pngChunk("IEND", Buffer.alloc(0));
-
   return Buffer.concat([
     signature,
-    ihdrChunk,
-    idatChunk,
-    iendChunk
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", deflateSync(raw)),
+    pngChunk("IEND", Buffer.alloc(0))
   ]);
 }
 
-// Route DemonCode protégée par la connexion
 app.post("/demoncode/render", (req, res) => {
   try {
-    const code = req.body?.code;
-
-    const image = parseDemonCode(code);
+    const image = parseDemonCode(req.body?.code);
     const png = encodeDemonCodePng(image);
 
     res.setHeader("Content-Type", "image/png");
@@ -1327,7 +1394,10 @@ app.post("/demoncode/render", (req, res) => {
   }
 });
 
-// Statut de Demon City IA
+// ================================
+// STATUT ET TESTS
+// ================================
+
 app.get("/status", (req, res) => {
   res.json({
     success: true,
@@ -1341,7 +1411,6 @@ app.get("/status", (req, res) => {
   });
 });
 
-// Test Falix
 app.get("/falix-test", async (req, res) => {
   try {
     const data = await falixRequest("/me");
@@ -1361,7 +1430,6 @@ app.get("/falix-test", async (req, res) => {
   }
 });
 
-// Statut Falix
 app.get("/falix-status", async (req, res) => {
   try {
     const server = await getFalixStatus();
@@ -1372,7 +1440,6 @@ app.get("/falix-status", async (req, res) => {
   }
 });
 
-// Console Falix en direct
 app.get("/falix-console", async (req, res) => {
   try {
     const logs = await getFalixLogs();
@@ -1387,7 +1454,10 @@ app.get("/falix-console", async (req, res) => {
   }
 });
 
-// Fonctions accessibles à Groq
+// ================================
+// OUTILS GROQ
+// ================================
+
 const availableTools = [
   {
     type: "function",
@@ -1500,16 +1570,15 @@ const availableTools = [
 // CONVERSATIONS POSTGRESQL
 // ================================
 
-// Récupérer les conversations
 app.get("/api/conversations", async (req, res) => {
   if (!requireDatabase(res)) return;
 
   try {
     const result = await pool.query(
-      `SELECT id, title, pinned, created_at, updated_at
+      `SELECT id,title,pinned,created_at,updated_at
        FROM conversations
-       WHERE owner_id = $1
-       ORDER BY pinned DESC, updated_at DESC`,
+       WHERE owner_id=$1
+       ORDER BY pinned DESC,updated_at DESC`,
       [req.ownerId]
     );
 
@@ -1527,7 +1596,6 @@ app.get("/api/conversations", async (req, res) => {
   }
 });
 
-// Créer une conversation
 app.post("/api/conversations", async (req, res) => {
   if (!requireDatabase(res)) return;
 
@@ -1550,7 +1618,6 @@ app.post("/api/conversations", async (req, res) => {
   }
 });
 
-// Récupérer les messages d'une conversation
 app.get("/api/conversations/:id/messages", async (req, res) => {
   if (!requireDatabase(res)) return;
 
@@ -1568,9 +1635,9 @@ app.get("/api/conversations/:id/messages", async (req, res) => {
     }
 
     const result = await pool.query(
-      `SELECT id, role, content, created_at
+      `SELECT id,role,content,created_at
        FROM conversation_messages
-       WHERE conversation_id = $1
+       WHERE conversation_id=$1
        ORDER BY created_at ASC`,
       [conversation.id]
     );
@@ -1590,7 +1657,6 @@ app.get("/api/conversations/:id/messages", async (req, res) => {
   }
 });
 
-// Modifier le titre ou épingler une conversation
 app.patch("/api/conversations/:id", async (req, res) => {
   if (!requireDatabase(res)) return;
 
@@ -1627,12 +1693,12 @@ app.patch("/api/conversations/:id", async (req, res) => {
 
     if (title !== undefined) {
       values.push(title.trim());
-      updates.push(`title = $${values.length}`);
+      updates.push(`title=$${values.length}`);
     }
 
     if (pinned !== undefined) {
       values.push(pinned);
-      updates.push(`pinned = $${values.length}`);
+      updates.push(`pinned=$${values.length}`);
     }
 
     values.push(req.params.id);
@@ -1643,9 +1709,9 @@ app.patch("/api/conversations/:id", async (req, res) => {
 
     const result = await pool.query(
       `UPDATE conversations
-       SET ${updates.join(", ")}, updated_at = NOW()
-       WHERE id = $${idIndex} AND owner_id = $${ownerIndex}
-       RETURNING id, title, pinned, created_at, updated_at`,
+       SET ${updates.join(", ")},updated_at=NOW()
+       WHERE id=$${idIndex} AND owner_id=$${ownerIndex}
+       RETURNING id,title,pinned,created_at,updated_at`,
       values
     );
 
@@ -1670,14 +1736,13 @@ app.patch("/api/conversations/:id", async (req, res) => {
   }
 });
 
-// Supprimer une conversation et ses messages
 app.delete("/api/conversations/:id", async (req, res) => {
   if (!requireDatabase(res)) return;
 
   try {
     const result = await pool.query(
       `DELETE FROM conversations
-       WHERE id = $1 AND owner_id = $2
+       WHERE id=$1 AND owner_id=$2
        RETURNING id`,
       [req.params.id, req.ownerId]
     );
@@ -1743,7 +1808,7 @@ async function callGroq(apiKey, messages, includeTools = true) {
 }
 
 // ================================
-// CHAT PRINCIPAL AVEC HISTORIQUE
+// CHAT PRINCIPAL
 // ================================
 
 app.post("/chat", async (req, res) => {
@@ -1758,10 +1823,7 @@ app.post("/chat", async (req, res) => {
     });
   }
 
-  if (
-    typeof userMessage !== "string" ||
-    !userMessage.trim()
-  ) {
+  if (typeof userMessage !== "string" || !userMessage.trim()) {
     return res.status(400).json({
       success: false,
       error: "Message vide ou invalide."
@@ -1811,7 +1873,7 @@ app.post("/chat", async (req, res) => {
       throw new Error("Groq n'a pas renvoyé de réponse.");
     }
 
-    // DemonScript
+    // Détection DemonScript
     const demonScript = parseDemonScript(assistantMessage.content);
 
     if (demonScript) {
@@ -1848,7 +1910,6 @@ app.post("/chat", async (req, res) => {
     let pendingAction = null;
     let finalAnswer = assistantMessage.content;
 
-    // Traiter les fonctions demandées par Groq
     if (assistantMessage.tool_calls?.length) {
       messages.push(assistantMessage);
 
@@ -1872,11 +1933,7 @@ app.post("/chat", async (req, res) => {
               console: await getFalixLogs()
             });
           } else if (functionName === "prepare_server_command") {
-            const prepared = prepareCommand(
-              req.sessionId,
-              args.command
-            );
-
+            const prepared = prepareCommand(req.sessionId, args.command);
             pendingAction = prepared;
 
             toolResult = JSON.stringify({
@@ -1885,11 +1942,7 @@ app.post("/chat", async (req, res) => {
               command: prepared.command
             });
           } else if (functionName === "prepare_server_power") {
-            const prepared = preparePower(
-              req.sessionId,
-              args.signal
-            );
-
+            const prepared = preparePower(req.sessionId, args.signal);
             pendingAction = prepared;
 
             toolResult = JSON.stringify({
@@ -1898,9 +1951,7 @@ app.post("/chat", async (req, res) => {
               action: args.signal
             });
           } else if (functionName === "list_server_files") {
-            const files = await listFalixFiles(
-              args.directory || "/"
-            );
+            const files = await listFalixFiles(args.directory || "/");
 
             toolResult = JSON.stringify({
               success: true,
@@ -1947,12 +1998,7 @@ app.post("/chat", async (req, res) => {
         });
       }
 
-      const finalMessage = await callGroq(
-        apiKey,
-        messages,
-        false
-      );
-
+      const finalMessage = await callGroq(apiKey, messages, false);
       finalAnswer = finalMessage?.content;
 
       if (!finalAnswer) {
@@ -1990,7 +2036,7 @@ app.post("/chat", async (req, res) => {
 });
 
 // ================================
-// NETTOYAGE PERIODIQUE
+// NETTOYAGE
 // ================================
 
 setInterval(() => {
@@ -2010,7 +2056,7 @@ setInterval(() => {
 }, 60 * 1000).unref();
 
 // ================================
-// DEMARRAGE DU SERVEUR
+// DÉMARRAGE
 // ================================
 
 async function startServer() {
@@ -2018,10 +2064,7 @@ async function startServer() {
     await initializeDatabase();
   } catch (error) {
     databaseReady = false;
-    console.error(
-      "Connexion PostgreSQL impossible :",
-      error.message
-    );
+    console.error("Connexion PostgreSQL impossible :", error.message);
   }
 
   app.listen(PORT, "0.0.0.0", () => {
