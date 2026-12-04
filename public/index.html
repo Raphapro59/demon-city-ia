@@ -129,7 +129,139 @@ function safeFalixUrl(value){try{const u=new URL(value);return u.protocol==="htt
 function addVerificationCard(url,parent){const safe=safeFalixUrl(url);if(!safe)return;const card=document.createElement("div");card.className="verification-card";const h=document.createElement("strong");h.textContent="Vérification Falix nécessaire";const p=document.createElement("p");p.textContent="Falix demande une vérification avant d'autoriser le démarrage de ton serveur gratuit.";const a=document.createElement("a");a.className="verification-button";a.href=safe;a.target="_blank";a.rel="noopener noreferrer";a.textContent="Ouvrir la vérification Falix";const note=document.createElement("small");note.className="verification-note";note.textContent="Après la vérification, reviens ici et demande à Demon City IA de démarrer le serveur.";card.append(h,p,a,note);parent.appendChild(card)}
 function addActionCard(bubble,action){if(!action?.actionId)return;const card=document.createElement("div");card.className="action-card";const heading=document.createElement("div");heading.className="action-heading";const icon=document.createElement("span");icon.className="action-icon";icon.textContent="✓";const label=document.createElement("span");label.textContent="Confirmation nécessaire";heading.append(icon,label);const desc=document.createElement("div");desc.className="action-description";desc.textContent="Vérifie cette action avant de l'envoyer à ton serveur Falix :";const cmd=document.createElement("code");cmd.className="action-command";cmd.textContent=action.command||"Action à confirmer";const expiry=document.createElement("div");expiry.className="action-expiry";expiry.textContent="Cette demande expire dans environ 2 minutes.";const buttons=document.createElement("div");buttons.className="action-buttons";const yes=document.createElement("button");yes.className="action-confirm";yes.textContent="Valider";const no=document.createElement("button");no.className="action-cancel";no.textContent="Refuser";buttons.append(yes,no);card.append(heading,desc,cmd,expiry,buttons);bubble.appendChild(card);function lock(t){yes.disabled=true;no.disabled=true;yes.textContent=t;card.classList.add("finished")}async function process(endpoint,loading,done){if(yes.disabled||no.disabled)return;yes.disabled=no.disabled=true;yes.textContent=loading;try{const r=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({actionId:action.actionId})}),data=await r.json();if(!r.ok||data.success!==true){lock("Demande terminée");const reply=data.reply||data.error||"L'action n'a pas pu être traitée.";const b=addMessage(reply,"assistant");if(data.actionUrl)addVerificationCard(data.actionUrl,b);saveAssistantMessage(reply);return}lock(done);const reply=data.reply||"La demande a été traitée.";addMessage(reply,"assistant");saveAssistantMessage(reply)}catch(e){lock("Demande terminée");const t="Je n'ai pas pu terminer cette action : "+e.message;addMessage(t,"assistant");saveAssistantMessage(t)}}yes.onclick=()=>process("/actions/confirm","Envoi…","Validée");no.onclick=()=>process("/actions/cancel","Annulation…","Refusée")}
 function saveAssistantMessage(text,extra={}){const c=getActiveChat();if(!c)return;c.messages.push({id:makeId(),role:"assistant",text,createdAt:Date.now(),...extra});updateChat(c)}
-async function sendMessage(text,options={}){const clean=String(text||"").trim();if(!clean||sending)return;if(!activeChatId)createChat();const c=getActiveChat();if(!c)return;if(!options.alreadyAdded){const m={id:makeId(),role:"user",text:clean,createdAt:Date.now()};c.messages.push(m);if(c.messages.filter(x=>x.role==="user").length===1)c.title=generateTitle(clean);updateChat(c);addMessage(clean,"user",{messageId:m.id})}promptBox.value="";promptBox.style.height="auto";sending=true;sendBtn.disabled=true;sendBtn.textContent="…";const loading=addMessage("Demon City IA réfléchit…","assistant",{actions:false});try{const serverId=await ensureServerConversation(c);const data=await apiRequest("/chat",{method:"POST",body:JSON.stringify({message:clean,conversationId:serverId})});if(data.conversationId)c.serverId=String(data.conversationId);const answer=data.reply||data.answer||data.response||data.output_text||data.message;if(typeof answer!=="string")throw Error("La réponse de l'IA est introuvable.");renderMarkdown(loading,answer);if(data.pendingAction)addActionCard(loading,data.pendingAction);if(data.actionUrl)addVerificationCard(data.actionUrl,loading);saveAssistantMessage(answer,{pendingAction:data.pendingAction||null,actionUrl:data.actionUrl||null});if(c.serverId){try{const remote=await apiRequest(`/api/conversations/${encodeURIComponent(c.serverId)}/messages`);const row=remote.conversation||{};c.title=row.title||c.title;c.updatedAt=Date.parse(row.updated_at)||Date.now();}catch{}}updateChat(c);scrollToBottom()}catch(e){const t="Erreur : "+e.message;loading.classList.remove("markdown");loading.textContent=t;saveAssistantMessage(t)}finally{sending=false;sendBtn.disabled=false;sendBtn.textContent="↑";promptBox.focus()}}
+async function sendMessage(text,options={}){
+  const clean=String(text||"").trim();
+  if(!clean||sending)return;
+  if(!activeChatId)createChat();
+  const c=getActiveChat();
+  if(!c)return;
+
+  if(!options.alreadyAdded){
+    const m={id:makeId(),role:"user",text:clean,createdAt:Date.now()};
+    c.messages.push(m);
+    if(c.messages.filter(x=>x.role==="user").length===1)c.title=generateTitle(clean);
+    updateChat(c);
+    addMessage(clean,"user",{messageId:m.id});
+  }
+
+  promptBox.value="";
+  promptBox.style.height="auto";
+  sending=true;
+  sendBtn.disabled=true;
+  sendBtn.textContent="…";
+
+  const loading=addMessage("Demon City IA réfléchit…","assistant",{actions:false});
+  let streamedText="";
+  let completed=false;
+
+  try{
+    const serverId=await ensureServerConversation(c);
+    const response=await fetch("/chat",{
+      method:"POST",
+      credentials:"same-origin",
+      headers:{
+        "Accept":"text/event-stream",
+        "Content-Type":"application/json"
+      },
+      body:JSON.stringify({message:clean,conversationId:serverId})
+    });
+
+    if(response.redirected&&new URL(response.url,location.href).pathname==="/login"){
+      location.assign("/login");
+      throw Error("Ta session a expiré. Reconnecte-toi.");
+    }
+
+    if(!response.ok){
+      const raw=await response.text();
+      let data={};
+      try{data=JSON.parse(raw)}catch{}
+      if(response.status===401){
+        location.assign("/login");
+        throw Error(data.error||"Ta session a expiré. Reconnecte-toi.");
+      }
+      throw Error(data.error||`Erreur serveur (${response.status})`);
+    }
+
+    if(!response.body)throw Error("Le flux de réponse est indisponible.");
+
+    const reader=response.body.getReader();
+    const decoder=new TextDecoder();
+    let buffer="";
+    let finalData=null;
+
+    function handleEvent(raw){
+      const line=raw.split(/\r?\n/).find(x=>x.startsWith("data:"));
+      if(!line)return;
+      let event;
+      try{event=JSON.parse(line.slice(5).trim())}catch{return}
+
+      if(event.type==="token"){
+        streamedText+=event.token||"";
+        loading.classList.remove("markdown");
+        loading.textContent=streamedText;
+        scrollToBottom();
+      }else if(event.type==="replace"){
+        streamedText=event.text||"";
+        loading.classList.remove("markdown");
+        loading.textContent=streamedText;
+        scrollToBottom();
+      }else if(event.type==="done"){
+        finalData=event;
+        completed=true;
+      }else if(event.type==="error"){
+        throw Error(event.error||"Une erreur est survenue pendant la génération.");
+      }
+    }
+
+    while(true){
+      const {value,done}=await reader.read();
+      if(done)break;
+      buffer+=decoder.decode(value,{stream:true});
+      const packets=buffer.split(/\r?\n\r?\n/);
+      buffer=packets.pop()||"";
+      for(const packet of packets)handleEvent(packet);
+    }
+
+    buffer+=decoder.decode();
+    if(buffer.trim())handleEvent(buffer);
+
+    if(!completed||!finalData)throw Error("La connexion s'est terminée avant la fin de la réponse.");
+
+    const answer=finalData.reply||streamedText;
+    if(typeof answer!=="string"||!answer)throw Error("La réponse de l'IA est introuvable.");
+
+    if(finalData.conversationId)c.serverId=String(finalData.conversationId);
+    renderMarkdown(loading,answer);
+    if(finalData.pendingAction)addActionCard(loading,finalData.pendingAction);
+    if(finalData.actionUrl)addVerificationCard(finalData.actionUrl,loading);
+    saveAssistantMessage(answer,{
+      pendingAction:finalData.pendingAction||null,
+      actionUrl:finalData.actionUrl||null
+    });
+
+    if(c.serverId){
+      try{
+        const remote=await apiRequest(`/api/conversations/${encodeURIComponent(c.serverId)}/messages`);
+        const row=remote.conversation||{};
+        c.title=row.title||c.title;
+        c.updatedAt=Date.parse(row.updated_at)||Date.now();
+      }catch{}
+    }
+
+    updateChat(c);
+    scrollToBottom();
+  }catch(e){
+    const t="Erreur : "+e.message;
+    loading.classList.remove("markdown");
+    loading.textContent=t;
+    saveAssistantMessage(t);
+  }finally{
+    sending=false;
+    sendBtn.disabled=false;
+    sendBtn.textContent="↑";
+    promptBox.focus();
+  }
+}
 form.addEventListener("submit",e=>{e.preventDefault();sendMessage(promptBox.value)});promptBox.addEventListener("input",()=>{promptBox.style.height="auto";promptBox.style.height=Math.min(promptBox.scrollHeight,180)+"px"});promptBox.addEventListener("keydown",e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();form.requestSubmit()}});
 conversation.addEventListener("click",e=>{const b=e.target.closest("[data-prompt]");if(b)sendMessage(b.dataset.prompt)});
 async function checkStatus(){const dot=document.getElementById("statusDot"),label=document.getElementById("statusText");try{const r=await fetch("/status"),d=await r.json();if(!r.ok||!d.success)throw Error("Statut indisponible");if(d.aiConfigured&&d.falixConfigured){dot.classList.remove("offline");label.textContent="IA en ligne · Falix connecté"}else{dot.classList.add("offline");label.textContent="Configuration incomplète"}}catch{dot.classList.add("offline");label.textContent="Connexion indisponible"}}
