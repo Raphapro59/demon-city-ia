@@ -162,10 +162,8 @@ async function getConversationHistory(id) {
 }
 
 async function generateConversationTitle(apiKey, userMessage, assistantMessage) {
-  // Génère un titre court uniquement lors du premier échange d'une conversation.
-  const fallback = userMessage.replace(/\s+/g, " ").trim().slice(0, 55)
-    || "Nouvelle discussion";
-
+  // Génère un vrai titre avec Groq. Si Groq échoue, on laisse le titre neutre
+  // afin de pouvoir retenter au prochain échange au lieu de copier le message.
   try {
     const response = await fetch(
       "https://api.groq.com/openai/v1/chat/completions",
@@ -176,36 +174,48 @@ async function generateConversationTitle(apiKey, userMessage, assistantMessage) 
           Authorization: `Bearer ${apiKey}`
         },
         body: JSON.stringify({
-          model: process.env.GROQ_MODEL || "openai/gpt-oss-120b",
+          // GPT-OSS peut utiliser une partie des tokens pour son raisonnement.
+          // Un budget plus large évite de recevoir une réponse vide.
+          model: process.env.GROQ_TITLE_MODEL || process.env.GROQ_MODEL || "openai/gpt-oss-120b",
           messages: [
             {
               role: "system",
-              content: "Tu crées des titres de conversations. Réponds uniquement avec un titre en français de 3 à 7 mots maximum, sans guillemets, sans ponctuation finale. Le titre doit résumer le sujet principal."
+              content: "Tu crées le titre d'une conversation. Résume le sujet principal en français avec 3 à 7 mots. Le titre doit être descriptif, naturel et précis. Ne recopie pas simplement le premier message. Réponds uniquement avec le titre, sans guillemets, sans préfixe et sans ponctuation finale."
             },
             {
               role: "user",
-              content: `Premier message : ${userMessage.slice(0, 1500)}\nRéponse : ${assistantMessage.slice(0, 1000)}`
+              content: `Message utilisateur : ${userMessage.slice(0, 1500)}\nRéponse de l'assistant : ${assistantMessage.slice(0, 1200)}\n\nÉcris maintenant le titre qui résume cet échange.`
             }
           ],
-          temperature: 0.3,
-          max_tokens: 24
+          reasoning_effort: "low",
+          include_reasoning: false,
+          temperature: 0.2,
+          max_completion_tokens: 256
         }),
         signal: AbortSignal.timeout(15000)
       }
     );
 
-    if (!response.ok) throw new Error(`Groq titre : HTTP ${response.status}`);
+    if (!response.ok) {
+      const details = await response.text();
+      throw new Error(`Groq titre : HTTP ${response.status} - ${details.slice(0, 300)}`);
+    }
+
     const data = await response.json();
     const generated = data.choices?.[0]?.message?.content
       ?.replace(/[\r\n"'`]/g, " ")
+      .replace(/^(titre|title)\s*:\s*/i, "")
       .replace(/\s+/g, " ")
       .trim()
+      .replace(/[.!?]+$/, "")
       .slice(0, 55);
 
-    return generated || fallback;
+    if (!generated) throw new Error("Groq a renvoyé un titre vide.");
+    console.log("Titre de conversation généré :", generated);
+    return generated;
   } catch (error) {
-    console.warn("Génération du titre impossible, titre de secours utilisé :", error.message);
-    return fallback;
+    console.warn("Génération du titre impossible ; le titre sera retenté au prochain échange :", error.message);
+    return null;
   }
 }
 
@@ -234,13 +244,12 @@ async function saveConversationExchange(ownerId, id, userMessage, assistantMessa
       [crypto.randomUUID(), id, userMessage, crypto.randomUUID(), assistantMessage]
     );
 
-    if (owned.rows[0].title === "Nouvelle discussion") {
-      const title = (generatedTitle || userMessage.replace(/\s+/g, " ").trim().slice(0, 55)
-        || "Nouvelle discussion").slice(0, 55);
+    if (owned.rows[0].title === "Nouvelle discussion" && generatedTitle) {
+      const title = String(generatedTitle).replace(/\s+/g, " ").trim().slice(0, 55);
 
       await client.query(
         "UPDATE conversations SET title=$1,updated_at=NOW() WHERE id=$2",
-        [title, id]
+        [title || "Nouvelle discussion", id]
       );
     } else {
       await client.query(
