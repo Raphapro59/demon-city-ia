@@ -93,16 +93,19 @@ async function initializeDatabase() {
     ON conversation_messages (conversation_id, created_at ASC)
   `);
 
-  // Codes temporaires de vérification e-mail (15 minutes).
+  // Sessions du site : conservées dans PostgreSQL entre les redémarrages Render.
+  // Seul le hash du jeton de session est stocké, jamais le jeton du cookie brut.
   await pool.query(`
-    CREATE TABLE IF NOT EXISTS email_verification_codes (
-      email TEXT PRIMARY KEY,
-      code_hash TEXT NOT NULL,
+    CREATE TABLE IF NOT EXISTS site_sessions (
+      token_hash TEXT PRIMARY KEY,
       expires_at TIMESTAMPTZ NOT NULL,
-      last_sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      attempts INTEGER NOT NULL DEFAULT 0,
-      verified_at TIMESTAMPTZ
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS site_sessions_expires_idx
+    ON site_sessions (expires_at)
   `);
 
   databaseReady = true;
@@ -173,65 +176,7 @@ async function getConversationHistory(id) {
   return result.rows.reverse();
 }
 
-async function generateConversationTitle(apiKey, userMessage, assistantMessage) {
-  // Génère un vrai titre avec Groq. Si Groq échoue, on laisse le titre neutre
-  // afin de pouvoir retenter au prochain échange au lieu de copier le message.
-  try {
-    const response = await fetch(
-      "https://api.groq.com/openai/v1/chat/completions",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`
-        },
-        body: JSON.stringify({
-          // GPT-OSS peut utiliser une partie des tokens pour son raisonnement.
-          // Un budget plus large évite de recevoir une réponse vide.
-          model: process.env.GROQ_TITLE_MODEL || process.env.GROQ_MODEL || "openai/gpt-oss-120b",
-          messages: [
-            {
-              role: "system",
-              content: "Tu crées le titre d'une conversation. Résume le sujet principal en français avec 3 à 7 mots. Le titre doit être descriptif, naturel et précis. Ne recopie pas simplement le premier message. Réponds uniquement avec le titre, sans guillemets, sans préfixe et sans ponctuation finale."
-            },
-            {
-              role: "user",
-              content: `Message utilisateur : ${userMessage.slice(0, 1500)}\nRéponse de l'assistant : ${assistantMessage.slice(0, 1200)}\n\nÉcris maintenant le titre qui résume cet échange.`
-            }
-          ],
-          reasoning_effort: "low",
-          include_reasoning: false,
-          temperature: 0.2,
-          max_completion_tokens: 256
-        }),
-        signal: AbortSignal.timeout(15000)
-      }
-    );
-
-    if (!response.ok) {
-      const details = await response.text();
-      throw new Error(`Groq titre : HTTP ${response.status} - ${details.slice(0, 300)}`);
-    }
-
-    const data = await response.json();
-    const generated = data.choices?.[0]?.message?.content
-      ?.replace(/[\r\n"'`]/g, " ")
-      .replace(/^(titre|title)\s*:\s*/i, "")
-      .replace(/\s+/g, " ")
-      .trim()
-      .replace(/[.!?]+$/, "")
-      .slice(0, 55);
-
-    if (!generated) throw new Error("Groq a renvoyé un titre vide.");
-    console.log("Titre de conversation généré :", generated);
-    return generated;
-  } catch (error) {
-    console.warn("Génération du titre impossible ; le titre sera retenté au prochain échange :", error.message);
-    return null;
-  }
-}
-
-async function saveConversationExchange(ownerId, id, userMessage, assistantMessage, generatedTitle = null) {
+async function saveConversationExchange(ownerId, id, userMessage, assistantMessage) {
   const client = await pool.connect();
 
   try {
@@ -256,12 +201,13 @@ async function saveConversationExchange(ownerId, id, userMessage, assistantMessa
       [crypto.randomUUID(), id, userMessage, crypto.randomUUID(), assistantMessage]
     );
 
-    if (owned.rows[0].title === "Nouvelle discussion" && generatedTitle) {
-      const title = String(generatedTitle).replace(/\s+/g, " ").trim().slice(0, 55);
+    if (owned.rows[0].title === "Nouvelle discussion") {
+      const title = userMessage.replace(/\s+/g, " ").trim().slice(0, 55)
+        || "Nouvelle discussion";
 
       await client.query(
         "UPDATE conversations SET title=$1,updated_at=NOW() WHERE id=$2",
-        [title || "Nouvelle discussion", id]
+        [title, id]
       );
     } else {
       await client.query(
@@ -283,11 +229,11 @@ async function saveConversationExchange(ownerId, id, userMessage, assistantMessa
 // SESSIONS ET SÉCURITÉ
 // ================================
 
-const sessions = new Map();
 const loginAttempts = new Map();
 const pendingActions = new Map();
 
-const SESSION_DURATION = 24 * 60 * 60 * 1000;
+// Une connexion reste valide pendant 30 jours sur le navigateur.
+const SESSION_DURATION = 30 * 24 * 60 * 60 * 1000;
 const ACTION_DURATION = 2 * 60 * 1000;
 const COOKIE_NAME = "dcia_session";
 
@@ -302,8 +248,13 @@ function signSession(id) {
     .digest("base64url");
 }
 
-function getSession(req) {
-  if (!securityConfigured()) return null;
+function hashSessionId(id) {
+  return crypto.createHash("sha256").update(id).digest("hex");
+}
+
+// La session est vérifiée dans PostgreSQL : elle survit aux redémarrages Render.
+async function getSession(req) {
+  if (!securityConfigured() || !pool || !databaseReady) return null;
 
   const cookies = req.headers.cookie || "";
   const cookie = cookies
@@ -334,19 +285,20 @@ function getSession(req) {
     return null;
   }
 
-  const session = sessions.get(id);
+  const result = await pool.query(
+    `SELECT expires_at FROM site_sessions
+     WHERE token_hash=$1 AND expires_at > NOW()`,
+    [hashSessionId(id)]
+  );
 
-  if (!session || session.expiresAt < Date.now()) {
-    sessions.delete(id);
+  if (!result.rows.length) return null;
 
-    for (const [actionId, action] of pendingActions) {
-      if (action.sessionId === id) pendingActions.delete(actionId);
+  return {
+    id,
+    session: {
+      expiresAt: new Date(result.rows[0].expires_at).getTime()
     }
-
-    return null;
-  }
-
-  return { id, session };
+  };
 }
 
 // ================================
@@ -420,26 +372,48 @@ form.addEventListener("submit",async event=>{
 </body>
 </html>`;
 
-app.get("/login", (req, res) => {
-  if (getSession(req)) return res.redirect("/");
-  res.setHeader("Cache-Control", "no-store");
-  res.type("html").send(loginPage);
+app.get("/login", async (req, res) => {
+  try {
+    if (await getSession(req)) return res.redirect("/");
+    res.setHeader("Cache-Control", "no-store");
+    res.type("html").send(loginPage);
+  } catch (error) {
+    console.error("Erreur vérification session :", error.message);
+    res.status(503).send("Service de connexion temporairement indisponible.");
+  }
 });
 
-app.get("/auth/status", (req, res) => {
-  res.json({
-    authenticated: Boolean(getSession(req)),
-    securityConfigured: securityConfigured()
-  });
+app.get("/auth/status", async (req, res) => {
+  try {
+    res.json({
+      authenticated: Boolean(await getSession(req)),
+      securityConfigured: securityConfigured(),
+      persistentSessions: Boolean(pool && databaseReady),
+      sessionDurationDays: 30
+    });
+  } catch (error) {
+    console.error("Erreur statut session :", error.message);
+    res.status(503).json({
+      authenticated: false,
+      securityConfigured: securityConfigured(),
+      error: "Service de connexion temporairement indisponible."
+    });
+  }
 });
 
-app.post("/auth/login", (req, res) => {
+app.post("/auth/login", async (req, res) => {
   const password = process.env.SITE_PASSWORD;
   const submitted = req.body?.password;
 
   if (!securityConfigured()) {
     return res.status(503).json({
       error: "Configuration de sécurité incomplète."
+    });
+  }
+
+  if (!pool || !databaseReady) {
+    return res.status(503).json({
+      error: "PostgreSQL est nécessaire pour conserver ta connexion. Vérifie DATABASE_URL."
     });
   }
 
@@ -479,38 +453,60 @@ app.post("/auth/login", (req, res) => {
   loginAttempts.delete(ip);
 
   const id = crypto.randomBytes(32).toString("base64url");
+  const expiresAt = Date.now() + SESSION_DURATION;
 
-  sessions.set(id, {
-    expiresAt: Date.now() + SESSION_DURATION
-  });
-
-  res.setHeader(
-    "Set-Cookie",
-    `${COOKIE_NAME}=${id}.${signSession(id)}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=86400`
-  );
-
-  res.json({ success: true });
-});
-
-app.post("/auth/logout", (req, res) => {
-  const current = getSession(req);
-
-  if (current) {
-    sessions.delete(current.id);
-
-    for (const [actionId, action] of pendingActions) {
-      if (action.sessionId === current.id) {
-        pendingActions.delete(actionId);
-      }
-    }
+  try {
+    await pool.query(
+      `INSERT INTO site_sessions (token_hash, expires_at)
+       VALUES ($1, $2)`,
+      [hashSessionId(id), new Date(expiresAt)]
+    );
+  } catch (error) {
+    console.error("Erreur création session persistante :", error.message);
+    return res.status(503).json({
+      error: "Impossible d'enregistrer ta session. Réessaie dans un instant."
+    });
   }
 
+  const maxAge = Math.floor(SESSION_DURATION / 1000);
   res.setHeader(
     "Set-Cookie",
-    `${COOKIE_NAME}=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0`
+    `${COOKIE_NAME}=${id}.${signSession(id)}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${maxAge}; Expires=${new Date(expiresAt).toUTCString()}`
   );
 
-  res.json({ success: true });
+  res.json({ success: true, expiresAt });
+});
+
+app.post("/auth/logout", async (req, res) => {
+  try {
+    const current = await getSession(req);
+
+    if (current && pool && databaseReady) {
+      await pool.query(
+        "DELETE FROM site_sessions WHERE token_hash=$1",
+        [hashSessionId(current.id)]
+      );
+
+      for (const [actionId, action] of pendingActions) {
+        if (action.sessionId === current.id) {
+          pendingActions.delete(actionId);
+        }
+      }
+    }
+
+    res.setHeader(
+      "Set-Cookie",
+      `${COOKIE_NAME}=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`
+    );
+
+    res.json({ success: true });
+  } catch (error) {
+    console.error("Erreur déconnexion :", error.message);
+    res.status(503).json({
+      success: false,
+      error: "Impossible de terminer la déconnexion pour le moment."
+    });
+  }
 });
 
 // ================================
@@ -574,169 +570,21 @@ app.get("/service-worker.js", (req, res) => {
 });
 
 // ================================
-// RESEND — VÉRIFICATION E-MAIL
-// ================================
-
-// Expéditeur de test Resend. Il pourra être remplacé dans Render avec
-// RESEND_FROM_EMAIL une fois le domaine demoncityai.resend.com vérifié.
-const RESEND_TEST_SENDER = "onboarding@resend.dev";
-const EMAIL_CODE_TTL_MS = 15 * 60 * 1000;
-const EMAIL_CODE_RESEND_DELAY_MS = 60 * 1000;
-const EMAIL_CODE_MAX_ATTEMPTS = 5;
-
-function normalizeEmail(value) {
-  if (typeof value !== "string") return null;
-  const email = value.trim().toLowerCase();
-  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
-  return email;
-}
-
-function hashEmailCode(email, code) {
-  return crypto.createHmac("sha256", process.env.SESSION_SECRET)
-    .update(email + ":" + code)
-    .digest("hex");
-}
-
-async function sendResendEmail({ to, subject, html }) {
-  const apiKey = process.env.RESEND_API_KEY;
-  if (!apiKey) throw new Error("RESEND_API_KEY manquante dans les variables Render.");
-
-  const fromEmail = process.env.RESEND_FROM_EMAIL || RESEND_TEST_SENDER;
-  const fromName = process.env.RESEND_FROM_NAME || "Demon City IA";
-  const response = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      from: `${fromName} <${fromEmail}>`,
-      to: [to],
-      subject,
-      html
-    }),
-    signal: AbortSignal.timeout(15000)
-  });
-
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    console.error("Resend a refusé l'envoi :", response.status, result);
-    throw new Error(result.message || result.error || `Erreur Resend HTTP ${response.status}.`);
-  }
-  return result;
-}
-
-function buildVerificationEmail(code) {
-  return `<!doctype html>
-<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="margin:0;padding:24px 12px;background:#100d11;font-family:Arial,Helvetica,sans-serif;color:#f5eef3">
-<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr><td align="center">
-<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:560px;background:#1b171d;border:1px solid #392a35;border-radius:16px">
-<tr><td style="padding:30px 28px"><div style="font-size:13px;font-weight:bold;letter-spacing:2px;color:#ff557d">DEMON CITY IA</div>
-<h1 style="margin:22px 0 10px;font-size:25px;color:#fff">Vérifie ton adresse e-mail</h1>
-<p style="margin:0 0 22px;color:#c9bdc6;font-size:15px;line-height:1.6">Utilise le code ci-dessous pour confirmer ton adresse e-mail.</p>
-<div style="padding:18px;text-align:center;background:#100d11;border:1px solid #593044;border-radius:12px;color:#ff557d;font-size:34px;font-weight:bold;letter-spacing:9px">${code}</div>
-<p style="margin:22px 0 0;color:#c9bdc6;font-size:14px;line-height:1.6">Ce code est valable pendant <strong style="color:#fff">15 minutes</strong>. Si tu n'es pas à l'origine de cette demande, ignore cet e-mail.</p>
-</td></tr><tr><td style="padding:18px 28px;border-top:1px solid #392a35;color:#8f818b;font-size:11px;line-height:1.5">© Demon City IA — E-mail automatique, merci de ne pas répondre.</td></tr>
-</table></td></tr></table></body></html>`;
-}
-
-// Route publique : utilisée lors de la future création de compte.
-app.post("/auth/email/send-code", async (req, res) => {
-  const email = normalizeEmail(req.body?.email);
-  if (!email) return res.status(400).json({ success: false, error: "Adresse e-mail invalide." });
-  if (!requireDatabase(res)) return;
-  if (!securityConfigured()) return res.status(503).json({ success: false, error: "Configuration de sécurité incomplète." });
-
-  try {
-    const previous = await pool.query(
-      "SELECT last_sent_at FROM email_verification_codes WHERE email=$1",
-      [email]
-    );
-    if (previous.rows.length) {
-      const elapsed = Date.now() - new Date(previous.rows[0].last_sent_at).getTime();
-      if (elapsed < EMAIL_CODE_RESEND_DELAY_MS) {
-        const wait = Math.ceil((EMAIL_CODE_RESEND_DELAY_MS - elapsed) / 1000);
-        return res.status(429).json({ success: false, error: `Attends ${wait} seconde(s) avant de redemander un code.` });
-      }
-    }
-
-    const code = String(crypto.randomInt(100000, 1000000));
-    await pool.query(
-      `INSERT INTO email_verification_codes (email,code_hash,expires_at,last_sent_at,attempts,verified_at)
-       VALUES ($1,$2,NOW() + INTERVAL '15 minutes',NOW(),0,NULL)
-       ON CONFLICT (email) DO UPDATE SET code_hash=EXCLUDED.code_hash,
-       expires_at=EXCLUDED.expires_at,last_sent_at=NOW(),attempts=0,verified_at=NULL`,
-      [email, hashEmailCode(email, code)]
-    );
-
-    try {
-      const sent = await sendResendEmail({
-        to: email,
-        subject: "Ton code de vérification — Demon City IA",
-        html: buildVerificationEmail(code)
-      });
-      res.setHeader("Cache-Control", "no-store");
-      return res.json({ success: true, message: "Code envoyé. Vérifie ta boîte de réception.", expiresIn: 900, emailId: sent.id || null });
-    } catch (sendError) {
-      await pool.query("DELETE FROM email_verification_codes WHERE email=$1", [email]);
-      throw sendError;
-    }
-  } catch (error) {
-    console.error("Envoi Resend impossible :", error.message);
-    return res.status(502).json({ success: false, error: error.message || "Impossible d'envoyer l'e-mail." });
-  }
-});
-
-app.post("/auth/email/verify-code", async (req, res) => {
-  const email = normalizeEmail(req.body?.email);
-  const code = req.body?.code;
-  if (!email || typeof code !== "string" || !/^\d{6}$/.test(code)) {
-    return res.status(400).json({ success: false, error: "Adresse e-mail ou code invalide." });
-  }
-  if (!requireDatabase(res)) return;
-  if (!securityConfigured()) return res.status(503).json({ success: false, error: "Configuration de sécurité incomplète." });
-
-  try {
-    const result = await pool.query(
-      "SELECT code_hash,expires_at,attempts,verified_at FROM email_verification_codes WHERE email=$1",
-      [email]
-    );
-    if (!result.rows.length) return res.status(400).json({ success: false, error: "Aucun code actif pour cette adresse." });
-
-    const row = result.rows[0];
-    if (row.verified_at) return res.json({ success: true, verified: true, message: "Adresse e-mail déjà vérifiée." });
-    if (new Date(row.expires_at).getTime() <= Date.now()) {
-      await pool.query("DELETE FROM email_verification_codes WHERE email=$1", [email]);
-      return res.status(400).json({ success: false, error: "Code expiré. Demande-en un nouveau." });
-    }
-    if (row.attempts >= EMAIL_CODE_MAX_ATTEMPTS) {
-      return res.status(429).json({ success: false, error: "Trop de tentatives. Demande un nouveau code." });
-    }
-
-    const expected = Buffer.from(row.code_hash, "hex");
-    const received = Buffer.from(hashEmailCode(email, code), "hex");
-    const matches = expected.length === received.length && crypto.timingSafeEqual(expected, received);
-    if (!matches) {
-      await pool.query("UPDATE email_verification_codes SET attempts=attempts+1 WHERE email=$1", [email]);
-      return res.status(400).json({ success: false, error: "Code incorrect." });
-    }
-
-    await pool.query("UPDATE email_verification_codes SET verified_at=NOW() WHERE email=$1", [email]);
-    res.setHeader("Cache-Control", "no-store");
-    return res.json({ success: true, verified: true, message: "Adresse e-mail vérifiée." });
-  } catch (error) {
-    console.error("Vérification e-mail impossible :", error.message);
-    return res.status(500).json({ success: false, error: "Impossible de vérifier le code." });
-  }
-});
-
-// ================================
 // PROTECTION DES ROUTES PRIVÉES
 // ================================
 
-app.use((req, res, next) => {
-  const current = getSession(req);
+app.use(async (req, res, next) => {
+  let current;
+
+  try {
+    current = await getSession(req);
+  } catch (error) {
+    console.error("Erreur lecture session :", error.message);
+    return res.status(503).json({
+      success: false,
+      error: "Service de connexion temporairement indisponible."
+    });
+  }
 
   if (current) {
     req.sessionId = current.id;
@@ -1999,7 +1847,7 @@ app.delete("/api/conversations/:id", async (req, res) => {
 // APPEL GROQ
 // ================================
 
-async function streamGroq(apiKey, messages, includeTools = true, onToken = () => {}) {
+async function callGroq(apiKey, messages, includeTools = true) {
   const tools = includeTools
     ? [...availableTools, { type: "browser_search" }]
     : [{ type: "browser_search" }];
@@ -2018,106 +1866,20 @@ async function streamGroq(apiKey, messages, includeTools = true, onToken = () =>
         tools,
         tool_choice: "auto",
         temperature: 0.7,
-        max_tokens: 2000,
-        stream: true
+        max_tokens: 2000
       }),
       signal: AbortSignal.timeout(60000)
     }
   );
 
+  const result = await response.json();
+
   if (!response.ok) {
-    const result = await response.json().catch(() => ({}));
     console.error("Erreur Groq :", response.status, result.error);
     throw new Error("Erreur du moteur Groq.");
   }
 
-  if (!response.body) {
-    throw new Error("Le flux de réponse Groq est indisponible.");
-  }
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let content = "";
-  const toolCalls = [];
-
-  function processPacket(packet) {
-    if (!packet || packet === "[DONE]") return;
-
-    let parsed;
-    try {
-      parsed = JSON.parse(packet);
-    } catch {
-      return;
-    }
-
-    const delta = parsed.choices?.[0]?.delta;
-    if (!delta) return;
-
-    if (typeof delta.content === "string" && delta.content) {
-      content += delta.content;
-      onToken(delta.content);
-    }
-
-    if (Array.isArray(delta.tool_calls)) {
-      for (const part of delta.tool_calls) {
-        const index = part.index ?? 0;
-        if (!toolCalls[index]) {
-          toolCalls[index] = {
-            id: part.id || "",
-            type: part.type || "function",
-            function: { name: "", arguments: "" }
-          };
-        }
-
-        const target = toolCalls[index];
-        if (part.id) target.id = part.id;
-        if (part.type) target.type = part.type;
-        if (part.function?.name) target.function.name += part.function.name;
-        if (part.function?.arguments) {
-          target.function.arguments += part.function.arguments;
-        }
-      }
-    }
-  }
-
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const packets = buffer.split("\n\n");
-      buffer = packets.pop() || "";
-
-      for (const packet of packets) {
-        for (const line of packet.split("\n")) {
-          if (line.startsWith("data:")) {
-            processPacket(line.slice(5).trim());
-          }
-        }
-      }
-    }
-
-    buffer += decoder.decode();
-    if (buffer.trim()) {
-      for (const line of buffer.split("\n")) {
-        if (line.startsWith("data:")) {
-          processPacket(line.slice(5).trim());
-        }
-      }
-    }
-  } finally {
-    reader.releaseLock();
-  }
-
-  return {
-    role: "assistant",
-    content,
-    ...(toolCalls.length
-      ? { tool_calls: toolCalls.filter(Boolean) }
-      : {})
-  };
+  return result.choices?.[0]?.message;
 }
 
 // ================================
@@ -2152,17 +1914,14 @@ app.post("/chat", async (req, res) => {
 
   if (!requireDatabase(res)) return;
 
-  // Format Server-Sent Events : le navigateur reçoit chaque morceau dès son arrivée.
-  function sendEvent(type, data = {}) {
-    if (res.destroyed || res.writableEnded) return;
-    res.write(`data: ${JSON.stringify({ type, ...data })}\n\n`);
-  }
-
   try {
     let conversation;
 
     if (conversationId) {
-      conversation = await getOwnedConversation(req.ownerId, conversationId);
+      conversation = await getOwnedConversation(
+        req.ownerId,
+        conversationId
+      );
 
       if (!conversation) {
         return res.status(404).json({
@@ -2176,25 +1935,14 @@ app.post("/chat", async (req, res) => {
     }
 
     const history = await getConversationHistory(conversation.id);
+
     const messages = [
       { role: "system", content: SYSTEM_PROMPT },
       ...history,
       { role: "user", content: userMessage.trim() }
     ];
 
-    res.status(200);
-    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-    res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("Connection", "keep-alive");
-    res.setHeader("X-Accel-Buffering", "no");
-    res.flushHeaders?.();
-
-    let assistantMessage = await streamGroq(
-      apiKey,
-      messages,
-      true,
-      token => sendEvent("token", { token })
-    );
+    const assistantMessage = await callGroq(apiKey, messages);
 
     if (!assistantMessage) {
       throw new Error("Groq n'a pas renvoyé de réponse.");
@@ -2204,7 +1952,10 @@ app.post("/chat", async (req, res) => {
     const demonScript = parseDemonScript(assistantMessage.content);
 
     if (demonScript) {
-      const pendingAction = prepareDemonScript(req.sessionId, demonScript);
+      const pendingAction = prepareDemonScript(
+        req.sessionId,
+        demonScript
+      );
 
       const replies = {
         start: "Je te propose de démarrer le serveur Falix.",
@@ -2216,28 +1967,19 @@ app.post("/chat", async (req, res) => {
         ? `Je te propose d'envoyer cette commande Minecraft : ${demonScript.command}`
         : replies[demonScript.signal];
 
-      // Remplace le flux provisoire par le texte destiné à l'utilisateur.
-      sendEvent("replace", { text: reply });
-
-      const generatedTitle = conversation.title === "Nouvelle discussion"
-        ? await generateConversationTitle(apiKey, userMessage.trim(), reply)
-        : null;
-
       await saveConversationExchange(
         req.ownerId,
         conversation.id,
         userMessage.trim(),
-        reply,
-        generatedTitle
+        reply
       );
 
-      sendEvent("done", {
+      return res.json({
+        success: true,
         reply,
         pendingAction,
-        conversationId: conversation.id,
-        title: generatedTitle
+        conversationId: conversation.id
       });
-      return res.end();
     }
 
     let pendingAction = null;
@@ -2251,7 +1993,9 @@ app.post("/chat", async (req, res) => {
 
         try {
           const functionName = toolCall.function?.name;
-          const args = JSON.parse(toolCall.function?.arguments || "{}");
+          const args = JSON.parse(
+            toolCall.function?.arguments || "{}"
+          );
 
           if (functionName === "get_server_status") {
             toolResult = JSON.stringify({
@@ -2266,6 +2010,7 @@ app.post("/chat", async (req, res) => {
           } else if (functionName === "prepare_server_command") {
             const prepared = prepareCommand(req.sessionId, args.command);
             pendingAction = prepared;
+
             toolResult = JSON.stringify({
               success: true,
               confirmationRequired: true,
@@ -2274,6 +2019,7 @@ app.post("/chat", async (req, res) => {
           } else if (functionName === "prepare_server_power") {
             const prepared = preparePower(req.sessionId, args.signal);
             pendingAction = prepared;
+
             toolResult = JSON.stringify({
               success: true,
               confirmationRequired: true,
@@ -2281,17 +2027,27 @@ app.post("/chat", async (req, res) => {
             });
           } else if (functionName === "list_server_files") {
             const files = await listFalixFiles(args.directory || "/");
-            toolResult = JSON.stringify({ success: true, files });
+
+            toolResult = JSON.stringify({
+              success: true,
+              files
+            });
           } else if (functionName === "read_server_file") {
             const file = await readFalixFile(args.path);
-            toolResult = JSON.stringify({ success: true, file });
+
+            toolResult = JSON.stringify({
+              success: true,
+              file
+            });
           } else if (functionName === "prepare_file_write") {
             const prepared = prepareFileWrite(
               req.sessionId,
               args.path,
               args.content
             );
+
             pendingAction = prepared;
+
             toolResult = JSON.stringify({
               success: true,
               confirmationRequired: true,
@@ -2317,17 +2073,7 @@ app.post("/chat", async (req, res) => {
         });
       }
 
-      // Le premier appel a servi à détecter et exécuter les outils.
-      // On remplace son éventuel texte avant de diffuser la réponse finale.
-      sendEvent("replace", { text: "" });
-
-      const finalMessage = await streamGroq(
-        apiKey,
-        messages,
-        false,
-        token => sendEvent("token", { token })
-      );
-
+      const finalMessage = await callGroq(apiKey, messages, false);
       finalAnswer = finalMessage?.content;
 
       if (!finalAnswer) {
@@ -2339,36 +2085,21 @@ app.post("/chat", async (req, res) => {
       throw new Error("Groq n'a pas renvoyé de réponse.");
     }
 
-    const generatedTitle = conversation.title === "Nouvelle discussion"
-      ? await generateConversationTitle(apiKey, userMessage.trim(), finalAnswer)
-      : null;
-
     await saveConversationExchange(
       req.ownerId,
       conversation.id,
       userMessage.trim(),
-      finalAnswer,
-      generatedTitle
+      finalAnswer
     );
 
-    sendEvent("done", {
+    return res.json({
+      success: true,
       reply: finalAnswer,
       pendingAction,
-      conversationId: conversation.id,
-      title: generatedTitle
+      conversationId: conversation.id
     });
-    return res.end();
   } catch (error) {
     console.error("Erreur chat :", error.message);
-
-    if (res.headersSent) {
-      sendEvent("error", {
-        error: error.message.includes("100")
-          ? error.message
-          : "Impossible de traiter la demande. Réessaie dans un instant."
-      });
-      return res.end();
-    }
 
     return res.status(500).json({
       success: false,
@@ -2383,7 +2114,7 @@ app.post("/chat", async (req, res) => {
 // NETTOYAGE
 // ================================
 
-setInterval(() => {
+setInterval(async () => {
   const now = Date.now();
 
   for (const [actionId, action] of pendingActions) {
@@ -2392,12 +2123,15 @@ setInterval(() => {
     }
   }
 
-  for (const [id, session] of sessions) {
-    if (session.expiresAt < now) {
-      sessions.delete(id);
+  // Supprime régulièrement les sessions expirées de PostgreSQL.
+  if (pool && databaseReady) {
+    try {
+      await pool.query("DELETE FROM site_sessions WHERE expires_at <= NOW()");
+    } catch (error) {
+      console.error("Erreur nettoyage sessions expirées :", error.message);
     }
   }
-}, 60 * 1000).unref();
+}, 60 * 60 * 1000).unref();
 
 // ================================
 // DÉMARRAGE
@@ -2423,6 +2157,10 @@ async function startServer() {
     console.log("DemonCode activé.");
     console.log(
       "Conversations PostgreSQL :",
+      databaseReady ? "activées" : "indisponibles"
+    );
+    console.log(
+      "Sessions persistantes (30 jours) :",
       databaseReady ? "activées" : "indisponibles"
     );
   });
