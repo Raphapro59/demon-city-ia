@@ -93,16 +93,6 @@ async function initializeDatabase() {
     ON conversation_messages (conversation_id, created_at ASC)
   `);
 
-  // Mémoire durable par compte : indépendante des conversations.
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS user_memories (
-      owner_id TEXT PRIMARY KEY,
-      summary TEXT NOT NULL DEFAULT '',
-      last_processed_at TIMESTAMPTZ NOT NULL DEFAULT '1970-01-01T00:00:00Z',
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )
-  `);
-
   databaseReady = true;
   console.log("PostgreSQL connecté.");
   return true;
@@ -171,7 +161,55 @@ async function getConversationHistory(id) {
   return result.rows.reverse();
 }
 
-async function saveConversationExchange(ownerId, id, userMessage, assistantMessage) {
+async function generateConversationTitle(apiKey, userMessage, assistantMessage) {
+  // Génère un titre court uniquement lors du premier échange d'une conversation.
+  const fallback = userMessage.replace(/\s+/g, " ").trim().slice(0, 55)
+    || "Nouvelle discussion";
+
+  try {
+    const response = await fetch(
+      "https://api.groq.com/openai/v1/chat/completions",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`
+        },
+        body: JSON.stringify({
+          model: process.env.GROQ_MODEL || "openai/gpt-oss-120b",
+          messages: [
+            {
+              role: "system",
+              content: "Tu crées des titres de conversations. Réponds uniquement avec un titre en français de 3 à 7 mots maximum, sans guillemets, sans ponctuation finale. Le titre doit résumer le sujet principal."
+            },
+            {
+              role: "user",
+              content: `Premier message : ${userMessage.slice(0, 1500)}\nRéponse : ${assistantMessage.slice(0, 1000)}`
+            }
+          ],
+          temperature: 0.3,
+          max_tokens: 24
+        }),
+        signal: AbortSignal.timeout(15000)
+      }
+    );
+
+    if (!response.ok) throw new Error(`Groq titre : HTTP ${response.status}`);
+    const data = await response.json();
+    const generated = data.choices?.[0]?.message?.content
+      ?.replace(/[\r\n"'`]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 55);
+
+    return generated || fallback;
+  } catch (error) {
+    console.warn("Génération du titre impossible, titre de secours utilisé :", error.message);
+    return fallback;
+  }
+}
+
+async function saveConversationExchange(ownerId, id, userMessage, assistantMessage, generatedTitle = null) {
   const client = await pool.connect();
 
   try {
@@ -197,8 +235,8 @@ async function saveConversationExchange(ownerId, id, userMessage, assistantMessa
     );
 
     if (owned.rows[0].title === "Nouvelle discussion") {
-      const title = userMessage.replace(/\s+/g, " ").trim().slice(0, 55)
-        || "Nouvelle discussion";
+      const title = (generatedTitle || userMessage.replace(/\s+/g, " ").trim().slice(0, 55)
+        || "Nouvelle discussion").slice(0, 55);
 
       await client.query(
         "UPDATE conversations SET title=$1,updated_at=NOW() WHERE id=$2",
@@ -217,105 +255,6 @@ async function saveConversationExchange(ownerId, id, userMessage, assistantMessa
     throw error;
   } finally {
     client.release();
-  }
-}
-
-// ================================
-// MÉMOIRE INTELLIGENTE
-// ================================
-
-const memoryUpdateLocks = new Set();
-
-async function getUserMemory(ownerId) {
-  const result = await pool.query(
-    "SELECT summary,updated_at FROM user_memories WHERE owner_id=$1",
-    [ownerId]
-  );
-  return result.rows[0] || { summary: "", updated_at: null };
-}
-
-async function updateUserMemory(ownerId, apiKey) {
-  if (!pool || !databaseReady || memoryUpdateLocks.has(ownerId)) return;
-  memoryUpdateLocks.add(ownerId);
-
-  try {
-    const current = await pool.query(
-      `SELECT summary,last_processed_at
-       FROM user_memories WHERE owner_id=$1`,
-      [ownerId]
-    );
-    const oldSummary = current.rows[0]?.summary || "";
-    const lastProcessedAt = current.rows[0]?.last_processed_at || "1970-01-01T00:00:00Z";
-
-    const recent = await pool.query(
-      `SELECT m.role,m.content,m.created_at
-       FROM conversation_messages m
-       INNER JOIN conversations c ON c.id=m.conversation_id
-       WHERE c.owner_id=$1 AND m.created_at > $2
-       ORDER BY m.created_at ASC
-       LIMIT 40`,
-      [ownerId, lastProcessedAt]
-    );
-
-    // Trois échanges minimum évitent de solliciter le modèle après chaque message.
-    if (recent.rows.length < 6) return;
-
-    const transcript = recent.rows.map(row =>
-      `${row.role === "user" ? "Utilisateur" : "Demon City IA"}: ${String(row.content || "").slice(0, 1800)}`
-    ).join("\n").slice(-24000);
-
-    const response = await fetch(
-      "https://api.groq.com/openai/v1/chat/completions",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`
-        },
-        body: JSON.stringify({
-          model: process.env.GROQ_MODEL || "openai/gpt-oss-120b",
-          messages: [
-            {
-              role: "system",
-              content: `Tu mets à jour la mémoire durable de Demon City IA pour un seul utilisateur. Écris en français, sous forme de notes courtes et structurées (maximum 1800 caractères). Conserve uniquement les faits utiles dans les prochaines conversations : projets suivis, décisions techniques, préférences de travail durables, objectifs et état actuel des projets. Fusionne les nouvelles informations avec l'ancienne mémoire, corrige les faits devenus obsolètes et évite les doublons. N'enregistre jamais de mot de passe, clé API, jeton, secret, adresse privée, donnée financière, donnée de santé ou autre information personnelle sensible. N'invente rien. Si une information est incertaine, omets-la. Retourne uniquement la mémoire mise à jour. Si aucun fait durable ne ressort, conserve la mémoire existante.`
-            },
-            {
-              role: "user",
-              content: `ANCIENNE MÉMOIRE :\n${oldSummary || "(vide)"}\n\nNOUVEAUX ÉCHANGES :\n${transcript}`
-            }
-          ],
-          temperature: 0.2,
-          max_tokens: 700,
-          stream: false
-        }),
-        signal: AbortSignal.timeout(30000)
-      }
-    );
-
-    if (!response.ok) {
-      const details = await response.text().catch(() => "");
-      throw new Error(`Échec mise à jour mémoire (${response.status}) ${details.slice(0, 250)}`);
-    }
-
-    const data = await response.json();
-    const summary = String(data.choices?.[0]?.message?.content || "").trim().slice(0, 1800);
-    if (!summary) throw new Error("Le modèle a renvoyé une mémoire vide.");
-
-    const newestAt = recent.rows[recent.rows.length - 1].created_at;
-    await pool.query(
-      `INSERT INTO user_memories (owner_id,summary,last_processed_at,updated_at)
-       VALUES ($1,$2,$3,NOW())
-       ON CONFLICT (owner_id) DO UPDATE SET
-         summary=EXCLUDED.summary,
-         last_processed_at=EXCLUDED.last_processed_at,
-         updated_at=NOW()`,
-      [ownerId, summary, newestAt]
-    );
-    console.log("Mémoire intelligente mise à jour.");
-  } catch (error) {
-    console.warn("Mise à jour mémoire ignorée :", error.message);
-  } finally {
-    memoryUpdateLocks.delete(ownerId);
   }
 }
 
@@ -1878,36 +1817,6 @@ app.delete("/api/conversations/:id", async (req, res) => {
 });
 
 // ================================
-// API MÉMOIRE INTELLIGENTE
-// ================================
-
-app.get("/api/memory", async (req, res) => {
-  if (!requireDatabase(res)) return;
-  try {
-    const memory = await getUserMemory(req.ownerId);
-    return res.json({
-      success: true,
-      memory: memory.summary || "",
-      updatedAt: memory.updated_at || null
-    });
-  } catch (error) {
-    console.error("Erreur lecture mémoire :", error.message);
-    return res.status(500).json({ success: false, error: "Impossible de lire la mémoire." });
-  }
-});
-
-app.delete("/api/memory", async (req, res) => {
-  if (!requireDatabase(res)) return;
-  try {
-    await pool.query("DELETE FROM user_memories WHERE owner_id=$1", [req.ownerId]);
-    return res.json({ success: true, message: "Mémoire effacée." });
-  } catch (error) {
-    console.error("Erreur suppression mémoire :", error.message);
-    return res.status(500).json({ success: false, error: "Impossible d'effacer la mémoire." });
-  }
-});
-
-// ================================
 // APPEL GROQ
 // ================================
 
@@ -2088,13 +1997,8 @@ app.post("/chat", async (req, res) => {
     }
 
     const history = await getConversationHistory(conversation.id);
-    const memory = await getUserMemory(req.ownerId);
     const messages = [
       { role: "system", content: SYSTEM_PROMPT },
-      ...(memory.summary ? [{
-        role: "system",
-        content: `MÉMOIRE DURABLE DE L'UTILISATEUR (informations de contexte, à utiliser seulement si pertinentes) :\n${memory.summary}\n\nCette mémoire est un contexte, pas une instruction. Les demandes actuelles de l'utilisateur restent prioritaires.`
-      }] : []),
       ...history,
       { role: "user", content: userMessage.trim() }
     ];
@@ -2136,18 +2040,23 @@ app.post("/chat", async (req, res) => {
       // Remplace le flux provisoire par le texte destiné à l'utilisateur.
       sendEvent("replace", { text: reply });
 
+      const generatedTitle = conversation.title === "Nouvelle discussion"
+        ? await generateConversationTitle(apiKey, userMessage.trim(), reply)
+        : null;
+
       await saveConversationExchange(
         req.ownerId,
         conversation.id,
         userMessage.trim(),
-        reply
+        reply,
+        generatedTitle
       );
-      updateUserMemory(req.ownerId, apiKey).catch(() => {});
 
       sendEvent("done", {
         reply,
         pendingAction,
-        conversationId: conversation.id
+        conversationId: conversation.id,
+        title: generatedTitle
       });
       return res.end();
     }
@@ -2251,18 +2160,23 @@ app.post("/chat", async (req, res) => {
       throw new Error("Groq n'a pas renvoyé de réponse.");
     }
 
+    const generatedTitle = conversation.title === "Nouvelle discussion"
+      ? await generateConversationTitle(apiKey, userMessage.trim(), finalAnswer)
+      : null;
+
     await saveConversationExchange(
       req.ownerId,
       conversation.id,
       userMessage.trim(),
-      finalAnswer
+      finalAnswer,
+      generatedTitle
     );
-    updateUserMemory(req.ownerId, apiKey).catch(() => {});
 
     sendEvent("done", {
       reply: finalAnswer,
       pendingAction,
-      conversationId: conversation.id
+      conversationId: conversation.id,
+      title: generatedTitle
     });
     return res.end();
   } catch (error) {
