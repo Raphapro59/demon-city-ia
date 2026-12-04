@@ -4,7 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0b0a0e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Demon City IA">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Demon City IA</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/styles/github-dark-dimmed.min.css">
 <style>
 :root{color-scheme:dark;--bg:#0b0a0e;--side:#100e14;--panel:#17131c;--panel2:#211923;--line:#352936;--text:#f7f0f6;--muted:#a99aaa;--red:#d12f63;--red2:#f05b89;--soft:#472033}
@@ -28,7 +33,7 @@
 .composer-wrap{width:100%;max-width:980px;margin:0 auto;padding:0 clamp(12px,4vw,38px) 17px}.composer{display:flex;align-items:flex-end;gap:10px;padding:12px 13px 12px 18px;border:1px solid #51404b;border-radius:22px;background:#1a161e;box-shadow:0 12px 40px #0004}.composer:focus-within{border-color:#a95072}.composer textarea{flex:1;min-width:0;min-height:29px;max-height:180px;resize:none;padding:5px 0;border:0;outline:0;background:transparent;color:var(--text);line-height:1.5}.composer textarea::placeholder{color:#948591}.send{width:39px;height:39px;flex:0 0 39px;border:0;border-radius:13px;background:linear-gradient(145deg,#e64c7b,#a71f4f);color:white;font-size:20px;font-weight:850}.disclaimer{padding:9px 0 0;color:#857782;text-align:center;font-size:10px}
 .edit-panel{width:min(100%,650px);margin-top:8px}.edit-panel textarea{width:100%;min-height:100px;padding:12px;border:1px solid #765065;border-radius:10px;background:#171319;color:white;resize:vertical}.edit-buttons{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}.edit-buttons button{padding:7px 12px;border:1px solid var(--line);border-radius:8px;background:#30232d;color:white;font-size:12px}.edit-buttons .save-edit{background:var(--red)}
 .mobile-overlay{display:none}
-@media(max-width:760px){.sidebar{position:fixed;inset:0 auto 0 0;width:min(310px,86vw);height:100dvh;transform:translateX(-105%);transition:transform .22s;box-shadow:15px 0 40px #0008}.menu-open .sidebar{transform:translateX(0)}.menu-open .mobile-overlay{display:block;position:fixed;z-index:29;inset:0;background:#000a}.mobile-only{display:grid}.topbar{height:60px;flex-basis:60px;padding:0 12px}.conversation{padding:22px 15px 18px;gap:19px}.composer-wrap{padding:0 11px 12px}.welcome{padding:20px 0}.welcome-mark{width:62px;height:62px}.welcome h1{font-size:29px}.suggestions{grid-template-columns:1fr;gap:8px;margin-top:22px}.suggestion{min-height:65px;padding:12px}.status{font-size:10px}.bubble{max-width:96%}.message-tools{opacity:1}.code-block pre{padding:11px}.history-menu-button{opacity:1}}
+@media(max-width:760px){.sidebar{position:fixed;inset:0 auto 0 0;width:min(310px,86vw);height:100dvh;transform:translateX(-105%);transition:transform .22s;box-shadow:15px 0 40px #0008}.menu-open .sidebar{transform:translateX(0)}.menu-open .mobile-overlay{display:block;position:fixed;z-index:4;inset:0;background:transparent}.mobile-only{display:grid}.topbar{height:60px;flex-basis:60px;padding:0 12px}.conversation{padding:22px 15px 18px;gap:19px}.composer-wrap{padding:0 11px 12px}.welcome{padding:20px 0}.welcome-mark{width:62px;height:62px}.welcome h1{font-size:29px}.suggestions{grid-template-columns:1fr;gap:8px;margin-top:22px}.suggestion{min-height:65px;padding:12px}.status{font-size:10px}.bubble{max-width:96%}.message-tools{opacity:1}.code-block pre{padding:11px}.history-menu-button{opacity:1}}
 @media(prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 </style>
 </head>
@@ -102,6 +107,15 @@ async function checkStatus(){const dot=document.getElementById("statusDot"),labe
 function closeMobileMenu(){document.body.classList.remove("menu-open")}
 document.getElementById("menuBtn").addEventListener("click",()=>document.body.classList.add("menu-open"));document.getElementById("overlay").addEventListener("click",closeMobileMenu);document.getElementById("newChat").addEventListener("click",createChat);
 loadChats();renderHistory();if(chats.length){activeChatId=chats[0].id;setPageTitle(chats[0].title);renderActiveChat()}else{activeChatId=null;renderActiveChat()}checkStatus();
+
+// Enregistre le service worker PWA (le fichier doit être public/service-worker.js).
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/service-worker.js").catch(error => {
+      console.warn("Enregistrement du service worker impossible :", error);
+    });
+  });
+}
 </script>
 </body>
 </html>
