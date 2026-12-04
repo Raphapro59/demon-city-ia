@@ -266,6 +266,11 @@ async function sendMessage(text,options={}){
     if(typeof answer!=="string"||!answer)throw Error("La réponse de l'IA est introuvable.");
 
     if(finalData.conversationId)c.serverId=String(finalData.conversationId);
+    if(finalData.title){
+      c.title=String(finalData.title).slice(0,55);
+      setPageTitle(c.title);
+      renderHistory();
+    }
     renderMarkdown(loading,answer);
     if(finalData.pendingAction)addActionCard(loading,finalData.pendingAction);
     if(finalData.actionUrl)addVerificationCard(finalData.actionUrl,loading);
