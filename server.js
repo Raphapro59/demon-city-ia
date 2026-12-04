@@ -93,6 +93,18 @@ async function initializeDatabase() {
     ON conversation_messages (conversation_id, created_at ASC)
   `);
 
+  // Codes temporaires de vérification e-mail (15 minutes).
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS email_verification_codes (
+      email TEXT PRIMARY KEY,
+      code_hash TEXT NOT NULL,
+      expires_at TIMESTAMPTZ NOT NULL,
+      last_sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      attempts INTEGER NOT NULL DEFAULT 0,
+      verified_at TIMESTAMPTZ
+    )
+  `);
+
   databaseReady = true;
   console.log("PostgreSQL connecté.");
   return true;
@@ -559,6 +571,164 @@ app.get("/service-worker.js", (req, res) => {
       }
     }
   });
+});
+
+// ================================
+// RESEND — VÉRIFICATION E-MAIL
+// ================================
+
+// Expéditeur de test Resend. Il pourra être remplacé dans Render avec
+// RESEND_FROM_EMAIL une fois le domaine demoncityai.resend.com vérifié.
+const RESEND_TEST_SENDER = "onboarding@resend.dev";
+const EMAIL_CODE_TTL_MS = 15 * 60 * 1000;
+const EMAIL_CODE_RESEND_DELAY_MS = 60 * 1000;
+const EMAIL_CODE_MAX_ATTEMPTS = 5;
+
+function normalizeEmail(value) {
+  if (typeof value !== "string") return null;
+  const email = value.trim().toLowerCase();
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
+  return email;
+}
+
+function hashEmailCode(email, code) {
+  return crypto.createHmac("sha256", process.env.SESSION_SECRET)
+    .update(email + ":" + code)
+    .digest("hex");
+}
+
+async function sendResendEmail({ to, subject, html }) {
+  const apiKey = process.env.RESEND_API_KEY;
+  if (!apiKey) throw new Error("RESEND_API_KEY manquante dans les variables Render.");
+
+  const fromEmail = process.env.RESEND_FROM_EMAIL || RESEND_TEST_SENDER;
+  const fromName = process.env.RESEND_FROM_NAME || "Demon City IA";
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      from: `${fromName} <${fromEmail}>`,
+      to: [to],
+      subject,
+      html
+    }),
+    signal: AbortSignal.timeout(15000)
+  });
+
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    console.error("Resend a refusé l'envoi :", response.status, result);
+    throw new Error(result.message || result.error || `Erreur Resend HTTP ${response.status}.`);
+  }
+  return result;
+}
+
+function buildVerificationEmail(code) {
+  return `<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:24px 12px;background:#100d11;font-family:Arial,Helvetica,sans-serif;color:#f5eef3">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr><td align="center">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:560px;background:#1b171d;border:1px solid #392a35;border-radius:16px">
+<tr><td style="padding:30px 28px"><div style="font-size:13px;font-weight:bold;letter-spacing:2px;color:#ff557d">DEMON CITY IA</div>
+<h1 style="margin:22px 0 10px;font-size:25px;color:#fff">Vérifie ton adresse e-mail</h1>
+<p style="margin:0 0 22px;color:#c9bdc6;font-size:15px;line-height:1.6">Utilise le code ci-dessous pour confirmer ton adresse e-mail.</p>
+<div style="padding:18px;text-align:center;background:#100d11;border:1px solid #593044;border-radius:12px;color:#ff557d;font-size:34px;font-weight:bold;letter-spacing:9px">${code}</div>
+<p style="margin:22px 0 0;color:#c9bdc6;font-size:14px;line-height:1.6">Ce code est valable pendant <strong style="color:#fff">15 minutes</strong>. Si tu n'es pas à l'origine de cette demande, ignore cet e-mail.</p>
+</td></tr><tr><td style="padding:18px 28px;border-top:1px solid #392a35;color:#8f818b;font-size:11px;line-height:1.5">© Demon City IA — E-mail automatique, merci de ne pas répondre.</td></tr>
+</table></td></tr></table></body></html>`;
+}
+
+// Route publique : utilisée lors de la future création de compte.
+app.post("/auth/email/send-code", async (req, res) => {
+  const email = normalizeEmail(req.body?.email);
+  if (!email) return res.status(400).json({ success: false, error: "Adresse e-mail invalide." });
+  if (!requireDatabase(res)) return;
+  if (!securityConfigured()) return res.status(503).json({ success: false, error: "Configuration de sécurité incomplète." });
+
+  try {
+    const previous = await pool.query(
+      "SELECT last_sent_at FROM email_verification_codes WHERE email=$1",
+      [email]
+    );
+    if (previous.rows.length) {
+      const elapsed = Date.now() - new Date(previous.rows[0].last_sent_at).getTime();
+      if (elapsed < EMAIL_CODE_RESEND_DELAY_MS) {
+        const wait = Math.ceil((EMAIL_CODE_RESEND_DELAY_MS - elapsed) / 1000);
+        return res.status(429).json({ success: false, error: `Attends ${wait} seconde(s) avant de redemander un code.` });
+      }
+    }
+
+    const code = String(crypto.randomInt(100000, 1000000));
+    await pool.query(
+      `INSERT INTO email_verification_codes (email,code_hash,expires_at,last_sent_at,attempts,verified_at)
+       VALUES ($1,$2,NOW() + INTERVAL '15 minutes',NOW(),0,NULL)
+       ON CONFLICT (email) DO UPDATE SET code_hash=EXCLUDED.code_hash,
+       expires_at=EXCLUDED.expires_at,last_sent_at=NOW(),attempts=0,verified_at=NULL`,
+      [email, hashEmailCode(email, code)]
+    );
+
+    try {
+      const sent = await sendResendEmail({
+        to: email,
+        subject: "Ton code de vérification — Demon City IA",
+        html: buildVerificationEmail(code)
+      });
+      res.setHeader("Cache-Control", "no-store");
+      return res.json({ success: true, message: "Code envoyé. Vérifie ta boîte de réception.", expiresIn: 900, emailId: sent.id || null });
+    } catch (sendError) {
+      await pool.query("DELETE FROM email_verification_codes WHERE email=$1", [email]);
+      throw sendError;
+    }
+  } catch (error) {
+    console.error("Envoi Resend impossible :", error.message);
+    return res.status(502).json({ success: false, error: error.message || "Impossible d'envoyer l'e-mail." });
+  }
+});
+
+app.post("/auth/email/verify-code", async (req, res) => {
+  const email = normalizeEmail(req.body?.email);
+  const code = req.body?.code;
+  if (!email || typeof code !== "string" || !/^\d{6}$/.test(code)) {
+    return res.status(400).json({ success: false, error: "Adresse e-mail ou code invalide." });
+  }
+  if (!requireDatabase(res)) return;
+  if (!securityConfigured()) return res.status(503).json({ success: false, error: "Configuration de sécurité incomplète." });
+
+  try {
+    const result = await pool.query(
+      "SELECT code_hash,expires_at,attempts,verified_at FROM email_verification_codes WHERE email=$1",
+      [email]
+    );
+    if (!result.rows.length) return res.status(400).json({ success: false, error: "Aucun code actif pour cette adresse." });
+
+    const row = result.rows[0];
+    if (row.verified_at) return res.json({ success: true, verified: true, message: "Adresse e-mail déjà vérifiée." });
+    if (new Date(row.expires_at).getTime() <= Date.now()) {
+      await pool.query("DELETE FROM email_verification_codes WHERE email=$1", [email]);
+      return res.status(400).json({ success: false, error: "Code expiré. Demande-en un nouveau." });
+    }
+    if (row.attempts >= EMAIL_CODE_MAX_ATTEMPTS) {
+      return res.status(429).json({ success: false, error: "Trop de tentatives. Demande un nouveau code." });
+    }
+
+    const expected = Buffer.from(row.code_hash, "hex");
+    const received = Buffer.from(hashEmailCode(email, code), "hex");
+    const matches = expected.length === received.length && crypto.timingSafeEqual(expected, received);
+    if (!matches) {
+      await pool.query("UPDATE email_verification_codes SET attempts=attempts+1 WHERE email=$1", [email]);
+      return res.status(400).json({ success: false, error: "Code incorrect." });
+    }
+
+    await pool.query("UPDATE email_verification_codes SET verified_at=NOW() WHERE email=$1", [email]);
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ success: true, verified: true, message: "Adresse e-mail vérifiée." });
+  } catch (error) {
+    console.error("Vérification e-mail impossible :", error.message);
+    return res.status(500).json({ success: false, error: "Impossible de vérifier le code." });
+  }
 });
 
 // ================================
