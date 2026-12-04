@@ -169,7 +169,7 @@ async function sendMessage(text,options={}){
   if(!options.alreadyAdded){
     const m={id:makeId(),role:"user",text:clean,createdAt:Date.now()};
     c.messages.push(m);
-    if(c.messages.filter(x=>x.role==="user").length===1)c.title=generateTitle(clean);
+    if(c.messages.filter(x=>x.role==="user").length===1)c.title="Nouvelle discussion";
     updateChat(c);
     addMessage(clean,"user",{messageId:m.id});
   }
