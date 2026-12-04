@@ -1772,7 +1772,7 @@ app.delete("/api/conversations/:id", async (req, res) => {
 // APPEL GROQ
 // ================================
 
-async function callGroq(apiKey, messages, includeTools = true) {
+async function streamGroq(apiKey, messages, includeTools = true, onToken = () => {}) {
   const tools = includeTools
     ? [...availableTools, { type: "browser_search" }]
     : [{ type: "browser_search" }];
@@ -1791,20 +1791,106 @@ async function callGroq(apiKey, messages, includeTools = true) {
         tools,
         tool_choice: "auto",
         temperature: 0.7,
-        max_tokens: 2000
+        max_tokens: 2000,
+        stream: true
       }),
       signal: AbortSignal.timeout(60000)
     }
   );
 
-  const result = await response.json();
-
   if (!response.ok) {
+    const result = await response.json().catch(() => ({}));
     console.error("Erreur Groq :", response.status, result.error);
     throw new Error("Erreur du moteur Groq.");
   }
 
-  return result.choices?.[0]?.message;
+  if (!response.body) {
+    throw new Error("Le flux de réponse Groq est indisponible.");
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let content = "";
+  const toolCalls = [];
+
+  function processPacket(packet) {
+    if (!packet || packet === "[DONE]") return;
+
+    let parsed;
+    try {
+      parsed = JSON.parse(packet);
+    } catch {
+      return;
+    }
+
+    const delta = parsed.choices?.[0]?.delta;
+    if (!delta) return;
+
+    if (typeof delta.content === "string" && delta.content) {
+      content += delta.content;
+      onToken(delta.content);
+    }
+
+    if (Array.isArray(delta.tool_calls)) {
+      for (const part of delta.tool_calls) {
+        const index = part.index ?? 0;
+        if (!toolCalls[index]) {
+          toolCalls[index] = {
+            id: part.id || "",
+            type: part.type || "function",
+            function: { name: "", arguments: "" }
+          };
+        }
+
+        const target = toolCalls[index];
+        if (part.id) target.id = part.id;
+        if (part.type) target.type = part.type;
+        if (part.function?.name) target.function.name += part.function.name;
+        if (part.function?.arguments) {
+          target.function.arguments += part.function.arguments;
+        }
+      }
+    }
+  }
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const packets = buffer.split("\n\n");
+      buffer = packets.pop() || "";
+
+      for (const packet of packets) {
+        for (const line of packet.split("\n")) {
+          if (line.startsWith("data:")) {
+            processPacket(line.slice(5).trim());
+          }
+        }
+      }
+    }
+
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      for (const line of buffer.split("\n")) {
+        if (line.startsWith("data:")) {
+          processPacket(line.slice(5).trim());
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  return {
+    role: "assistant",
+    content,
+    ...(toolCalls.length
+      ? { tool_calls: toolCalls.filter(Boolean) }
+      : {})
+  };
 }
 
 // ================================
@@ -1839,14 +1925,17 @@ app.post("/chat", async (req, res) => {
 
   if (!requireDatabase(res)) return;
 
+  // Format Server-Sent Events : le navigateur reçoit chaque morceau dès son arrivée.
+  function sendEvent(type, data = {}) {
+    if (res.destroyed || res.writableEnded) return;
+    res.write(`data: ${JSON.stringify({ type, ...data })}\n\n`);
+  }
+
   try {
     let conversation;
 
     if (conversationId) {
-      conversation = await getOwnedConversation(
-        req.ownerId,
-        conversationId
-      );
+      conversation = await getOwnedConversation(req.ownerId, conversationId);
 
       if (!conversation) {
         return res.status(404).json({
@@ -1860,14 +1949,25 @@ app.post("/chat", async (req, res) => {
     }
 
     const history = await getConversationHistory(conversation.id);
-
     const messages = [
       { role: "system", content: SYSTEM_PROMPT },
       ...history,
       { role: "user", content: userMessage.trim() }
     ];
 
-    const assistantMessage = await callGroq(apiKey, messages);
+    res.status(200);
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+
+    let assistantMessage = await streamGroq(
+      apiKey,
+      messages,
+      true,
+      token => sendEvent("token", { token })
+    );
 
     if (!assistantMessage) {
       throw new Error("Groq n'a pas renvoyé de réponse.");
@@ -1877,10 +1977,7 @@ app.post("/chat", async (req, res) => {
     const demonScript = parseDemonScript(assistantMessage.content);
 
     if (demonScript) {
-      const pendingAction = prepareDemonScript(
-        req.sessionId,
-        demonScript
-      );
+      const pendingAction = prepareDemonScript(req.sessionId, demonScript);
 
       const replies = {
         start: "Je te propose de démarrer le serveur Falix.",
@@ -1892,6 +1989,9 @@ app.post("/chat", async (req, res) => {
         ? `Je te propose d'envoyer cette commande Minecraft : ${demonScript.command}`
         : replies[demonScript.signal];
 
+      // Remplace le flux provisoire par le texte destiné à l'utilisateur.
+      sendEvent("replace", { text: reply });
+
       await saveConversationExchange(
         req.ownerId,
         conversation.id,
@@ -1899,12 +1999,12 @@ app.post("/chat", async (req, res) => {
         reply
       );
 
-      return res.json({
-        success: true,
+      sendEvent("done", {
         reply,
         pendingAction,
         conversationId: conversation.id
       });
+      return res.end();
     }
 
     let pendingAction = null;
@@ -1918,9 +2018,7 @@ app.post("/chat", async (req, res) => {
 
         try {
           const functionName = toolCall.function?.name;
-          const args = JSON.parse(
-            toolCall.function?.arguments || "{}"
-          );
+          const args = JSON.parse(toolCall.function?.arguments || "{}");
 
           if (functionName === "get_server_status") {
             toolResult = JSON.stringify({
@@ -1935,7 +2033,6 @@ app.post("/chat", async (req, res) => {
           } else if (functionName === "prepare_server_command") {
             const prepared = prepareCommand(req.sessionId, args.command);
             pendingAction = prepared;
-
             toolResult = JSON.stringify({
               success: true,
               confirmationRequired: true,
@@ -1944,7 +2041,6 @@ app.post("/chat", async (req, res) => {
           } else if (functionName === "prepare_server_power") {
             const prepared = preparePower(req.sessionId, args.signal);
             pendingAction = prepared;
-
             toolResult = JSON.stringify({
               success: true,
               confirmationRequired: true,
@@ -1952,27 +2048,17 @@ app.post("/chat", async (req, res) => {
             });
           } else if (functionName === "list_server_files") {
             const files = await listFalixFiles(args.directory || "/");
-
-            toolResult = JSON.stringify({
-              success: true,
-              files
-            });
+            toolResult = JSON.stringify({ success: true, files });
           } else if (functionName === "read_server_file") {
             const file = await readFalixFile(args.path);
-
-            toolResult = JSON.stringify({
-              success: true,
-              file
-            });
+            toolResult = JSON.stringify({ success: true, file });
           } else if (functionName === "prepare_file_write") {
             const prepared = prepareFileWrite(
               req.sessionId,
               args.path,
               args.content
             );
-
             pendingAction = prepared;
-
             toolResult = JSON.stringify({
               success: true,
               confirmationRequired: true,
@@ -1998,7 +2084,17 @@ app.post("/chat", async (req, res) => {
         });
       }
 
-      const finalMessage = await callGroq(apiKey, messages, false);
+      // Le premier appel a servi à détecter et exécuter les outils.
+      // On remplace son éventuel texte avant de diffuser la réponse finale.
+      sendEvent("replace", { text: "" });
+
+      const finalMessage = await streamGroq(
+        apiKey,
+        messages,
+        false,
+        token => sendEvent("token", { token })
+      );
+
       finalAnswer = finalMessage?.content;
 
       if (!finalAnswer) {
@@ -2017,14 +2113,23 @@ app.post("/chat", async (req, res) => {
       finalAnswer
     );
 
-    return res.json({
-      success: true,
+    sendEvent("done", {
       reply: finalAnswer,
       pendingAction,
       conversationId: conversation.id
     });
+    return res.end();
   } catch (error) {
     console.error("Erreur chat :", error.message);
+
+    if (res.headersSent) {
+      sendEvent("error", {
+        error: error.message.includes("100")
+          ? error.message
+          : "Impossible de traiter la demande. Réessaie dans un instant."
+      });
+      return res.end();
+    }
 
     return res.status(500).json({
       success: false,
