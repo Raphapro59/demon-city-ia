@@ -8,8 +8,34 @@
 <meta name="apple-mobile-web-app-title" content="Demon City IA">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Demon City IA</title>
+<link rel="icon" id="platformIcon" type="image/png" href="/icon-192.png">
 <link rel="manifest" href="/manifest.json">
-<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="apple-touch-icon" id="appleIcon" href="/apple-touch-icon.png">
+<script>
+// Choisit le logo selon le système, indépendamment du navigateur.
+(() => {
+  const ua = navigator.userAgent || "";
+  const platform = navigator.userAgentData?.platform || navigator.platform || "";
+  const isIOS = /iPhone|iPad|iPod/i.test(ua) ||
+    (/MacIntel/i.test(platform) && navigator.maxTouchPoints > 1);
+  const isAndroid = /Android/i.test(ua) || /Android/i.test(platform);
+
+  // Secours : certains navigateurs exposent surtout leur nom et leur plateforme.
+  const browserLooksIOS = /Safari|CriOS|FxiOS|EdgiOS|OPiOS/i.test(ua) &&
+    /iPhone|iPad|iPod|MacIntel/i.test(ua + " " + platform);
+  const browserLooksAndroid = /Chrome|CriOS|SamsungBrowser|Firefox|EdgA|OPR/i.test(ua) &&
+    /Android/i.test(ua + " " + platform);
+
+  // En cas d'impossibilité de déterminer la plateforme, Android est le choix par défaut.
+  const useIOS = isIOS || (!isAndroid && browserLooksIOS && !browserLooksAndroid);
+  const iconPath = useIOS ? "/apple-touch-icon.png" : "/icon-192.png";
+  const favicon = document.getElementById("platformIcon");
+  const appleIcon = document.getElementById("appleIcon");
+  if (favicon) favicon.href = iconPath;
+  if (appleIcon) appleIcon.href = "/apple-touch-icon.png";
+  document.documentElement.dataset.platform = useIOS ? "ios" : "android";
+})();
+</script>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/styles/github-dark-dimmed.min.css">
 <style>
 :root{color-scheme:dark;--bg:#0b0a0e;--side:#100e14;--panel:#17131c;--panel2:#211923;--line:#352936;--text:#f7f0f6;--muted:#a99aaa;--red:#d12f63;--red2:#f05b89;--soft:#472033}
