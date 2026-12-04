@@ -61,6 +61,34 @@
 .mobile-overlay{display:none}
 @media(max-width:760px){.sidebar{position:fixed;inset:0 auto 0 0;width:min(310px,86vw);height:100dvh;transform:translateX(-105%);transition:transform .22s;box-shadow:15px 0 40px #0008}.menu-open .sidebar{transform:translateX(0)}.menu-open .mobile-overlay{display:block;position:fixed;z-index:4;inset:0;background:transparent}.mobile-only{display:grid}.topbar{height:60px;flex-basis:60px;padding:0 12px}.conversation{padding:22px 15px 18px;gap:19px}.composer-wrap{padding:0 11px 12px}.welcome{padding:20px 0}.welcome-mark{width:62px;height:62px}.welcome h1{font-size:29px}.suggestions{grid-template-columns:1fr;gap:8px;margin-top:22px}.suggestion{min-height:65px;padding:12px}.status{font-size:10px}.bubble{max-width:96%}.message-tools{opacity:1}.code-block pre{padding:11px}.history-menu-button{opacity:1}}
 @media(prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+
+/* Compte Demon City IA */
+.account-open{width:100%;display:flex;align-items:center;gap:10px;padding:9px 10px;margin-bottom:9px;border:1px solid #493342;border-radius:11px;background:#211923;color:#f5e8ef;text-align:left}
+.account-open:hover{border-color:#a95072;background:#30202b}
+.account-avatar{width:35px;height:35px;display:grid;place-items:center;flex:0 0 35px;border:1px solid #85425c;border-radius:50%;background:#542038;font-weight:850;font-size:12px}
+.account-open strong{display:block;font-size:12px}.account-open small{display:block;color:var(--muted);font-size:11px}
+.account-dialog{width:min(94vw,440px);max-height:88dvh;overflow:auto;padding:0;border:1px solid #624052;border-radius:17px;background:#1b161e;color:var(--text);box-shadow:0 24px 80px #000b}
+.account-dialog::backdrop{background:#000b;backdrop-filter:blur(4px)}
+.account-head{display:flex;align-items:center;justify-content:space-between;padding:18px 20px;border-bottom:1px solid var(--line)}
+.account-head h2{margin:0;font-size:17px}.account-close{width:32px;height:32px;border:1px solid var(--line);border-radius:9px;background:#2b222d;color:white}
+.account-body{padding:18px 20px 20px}
+.account-tabs{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-bottom:17px;padding:4px;border:1px solid var(--line);border-radius:11px;background:#110e14}
+.account-tab{padding:9px;border:0;border-radius:8px;background:transparent;color:#b9aab9;font-size:12px;font-weight:750}
+.account-tab.active{background:#482437;color:white}
+.account-form{display:grid;gap:11px}.account-form[hidden],.account-panel[hidden]{display:none}
+.account-field{display:grid;gap:5px}.account-field label{color:#d8cbd7;font-size:11px;font-weight:700}
+.account-field input{width:100%;padding:11px 12px;border:1px solid #493342;border-radius:9px;outline:none;background:#110e14;color:white}
+.account-field input:focus{border-color:#b65378}
+.account-primary{width:100%;min-height:42px;margin-top:3px;border:0;border-radius:10px;background:linear-gradient(145deg,#e64c7b,#a71f4f);color:white;font-weight:800}
+.account-secondary{padding:9px 12px;border:1px solid #594451;border-radius:9px;background:#30232d;color:white;font-size:12px}
+.account-message{min-height:18px;margin:10px 0 0;color:#ffb5ce;font-size:12px;overflow-wrap:anywhere}
+.account-message.success{color:#8ce0b5}
+.account-help{margin:0 0 13px;color:var(--muted);font-size:12px}
+.account-profile{display:flex;align-items:center;gap:12px;margin-bottom:16px;padding:13px;border:1px solid var(--line);border-radius:12px;background:#120f14}
+.account-profile .account-avatar{width:43px;height:43px;flex-basis:43px;font-size:14px}
+.account-profile strong{display:block;font-size:13px}.account-profile small{color:var(--muted);font-size:11px}
+.account-actions{display:flex;justify-content:flex-end;gap:8px}
+
 </style>
 </head>
 <body>
@@ -70,8 +98,45 @@
  <button class="new-chat" id="newChat"><span>＋</span><span>Nouvelle discussion</span></button>
  <div class="search-box"><span class="search-icon">⌕</span><input id="historySearch" type="search" placeholder="Rechercher une discussion…"></div>
  <div class="history-area"><div class="history-heading">Épinglées</div><div id="pinnedHistory"></div><div class="history-heading">Discussions</div><div id="normalHistory"></div></div>
- <div class="sidebar-bottom"><button class="memory-button" id="memoryBtn" type="button">✧ Mémoire intelligente</button><div class="profile"><div class="avatar">DC</div><div><strong>Demon City</strong><small>Projet Minecraft Bedrock</small></div></div></div>
+ <div class="sidebar-bottom"><button class="account-open" id="accountOpen" type="button"><span class="account-avatar" id="accountAvatar">?</span><span><strong id="accountDisplayName">Mon compte</strong><small id="accountDisplaySub">Connexion / inscription</small></span></button><button class="memory-button" id="memoryBtn" type="button">✧ Mémoire intelligente</button><div class="profile"><div class="avatar">DC</div><div><strong>Demon City</strong><small>Projet Minecraft Bedrock</small></div></div></div>
 </aside>
+
+<dialog class="account-dialog" id="accountDialog">
+  <div class="account-head"><h2 id="accountDialogTitle">Mon compte</h2><button class="account-close" id="accountClose" type="button" aria-label="Fermer">×</button></div>
+  <div class="account-body">
+    <div class="account-panel" id="accountAuthPanel">
+      <div class="account-tabs">
+        <button class="account-tab active" id="accountLoginTab" type="button">Connexion</button>
+        <button class="account-tab" id="accountRegisterTab" type="button">Créer un compte</button>
+      </div>
+      <form class="account-form" id="accountLoginForm">
+        <div class="account-field"><label for="accountLoginIdentity">E-mail ou nom d’utilisateur</label><input id="accountLoginIdentity" name="identity" type="text" autocomplete="username" required placeholder="exemple@email.com ou pseudo"></div>
+        <div class="account-field"><label for="accountLoginPassword">Mot de passe</label><input id="accountLoginPassword" name="password" type="password" autocomplete="current-password" required placeholder="Ton mot de passe"></div>
+        <button class="account-primary" type="submit">Se connecter</button>
+      </form>
+      <form class="account-form" id="accountRegisterForm" hidden>
+        <p class="account-help">Crée ton compte Demon City IA. Un code de vérification sera envoyé par e-mail et sera valable 15 minutes.</p>
+        <div class="account-field"><label for="accountRegisterEmail">E-mail</label><input id="accountRegisterEmail" name="email" type="email" autocomplete="email" required placeholder="exemple@email.com"></div>
+        <div class="account-field"><label for="accountRegisterUsername">Nom d’utilisateur</label><input id="accountRegisterUsername" name="username" type="text" autocomplete="username" minlength="3" maxlength="24" required placeholder="Ton pseudo"></div>
+        <div class="account-field"><label for="accountRegisterPassword">Mot de passe</label><input id="accountRegisterPassword" name="password" type="password" autocomplete="new-password" minlength="8" required placeholder="8 caractères minimum"></div>
+        <button class="account-primary" type="submit" id="accountRegisterSubmit">Créer mon compte</button>
+      </form>
+      <form class="account-form" id="accountVerifyForm" hidden>
+        <p class="account-help">Entre le code reçu par e-mail pour terminer la création de ton compte.</p>
+        <div class="account-field"><label for="accountVerifyCode">Code de vérification</label><input id="accountVerifyCode" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required placeholder="Code à 6 chiffres"></div>
+        <button class="account-primary" type="submit">Vérifier mon e-mail</button>
+        <button class="account-secondary" type="button" id="accountBackRegister">Retour</button>
+      </form>
+    </div>
+    <div class="account-panel" id="accountSignedPanel" hidden>
+      <div class="account-profile"><span class="account-avatar" id="accountProfileAvatar">DC</span><span><strong id="accountProfileName">Utilisateur</strong><small id="accountProfileEmail">Adresse e-mail</small></span></div>
+      <p class="account-help">Ton compte est connecté sur cet appareil. La session est gérée par un cookie sécurisé côté serveur.</p>
+      <div class="account-actions"><button class="account-secondary" id="accountLogout" type="button">Se déconnecter</button></div>
+    </div>
+    <p class="account-message" id="accountMessage" role="status" aria-live="polite"></p>
+  </div>
+</dialog>
+
 <dialog class="memory-dialog" id="memoryDialog">
  <h2>Mémoire intelligente</h2>
  <p>Les informations utiles retenues entre tes conversations sont stockées dans PostgreSQL.</p>
@@ -309,6 +374,115 @@ async function checkStatus(){const dot=document.getElementById("statusDot"),labe
 function closeMobileMenu(){document.body.classList.remove("menu-open")}
 document.getElementById("menuBtn").addEventListener("click",()=>document.body.classList.add("menu-open"));document.getElementById("overlay").addEventListener("click",closeMobileMenu);document.getElementById("newChat").addEventListener("click",createChat);
 loadChats();renderHistory();if(chats.length){activeChatId=chats[0].id;setPageTitle(chats[0].title);renderActiveChat()}else{activeChatId=null;renderActiveChat()}refreshConversations();checkStatus();
+
+
+// Gestion du compte Demon City IA. Les mots de passe ne sont jamais stockés dans le navigateur.
+const accountDialog=document.getElementById("accountDialog");
+const accountMessage=document.getElementById("accountMessage");
+const accountAuthPanel=document.getElementById("accountAuthPanel");
+const accountSignedPanel=document.getElementById("accountSignedPanel");
+const accountLoginForm=document.getElementById("accountLoginForm");
+const accountRegisterForm=document.getElementById("accountRegisterForm");
+const accountVerifyForm=document.getElementById("accountVerifyForm");
+let currentAccount=null, pendingRegistration=null;
+function accountNotice(message,success=false){accountMessage.textContent=message||"";accountMessage.classList.toggle("success",!!success)}
+function accountInitials(value){const s=String(value||"DC").trim();return s.split(/[\s._-]+/).slice(0,2).map(x=>x[0]||"").join("").toUpperCase()||"DC"}
+function updateAccountUI(user){
+  currentAccount=user||null;
+  const name=user?.username||user?.name||"Mon compte";
+  const email=user?.email||"Connexion / inscription";
+  document.getElementById("accountAvatar").textContent=accountInitials(user?.username||"?");
+  document.getElementById("accountDisplayName").textContent=name;
+  document.getElementById("accountDisplaySub").textContent=user?email:"Connexion / inscription";
+  document.getElementById("accountProfileAvatar").textContent=accountInitials(user?.username);
+  document.getElementById("accountProfileName").textContent=user?.username||"Utilisateur";
+  document.getElementById("accountProfileEmail").textContent=user?.email||"";
+  accountAuthPanel.hidden=!!user;
+  accountSignedPanel.hidden=!user;
+  document.getElementById("accountDialogTitle").textContent=user?"Mon compte":"Connexion à Demon City IA";
+}
+function showAccountForm(which){
+  accountLoginForm.hidden=which!=="login";
+  accountRegisterForm.hidden=which!=="register";
+  accountVerifyForm.hidden=which!=="verify";
+  document.getElementById("accountLoginTab").classList.toggle("active",which==="login");
+  document.getElementById("accountRegisterTab").classList.toggle("active",which==="register");
+  accountNotice("");
+}
+async function accountRequest(url,body){
+  const response=await fetch(url,{method:"POST",credentials:"same-origin",headers:{"Accept":"application/json","Content-Type":"application/json"},body:JSON.stringify(body)});
+  const raw=await response.text();let data={};
+  try{data=raw?JSON.parse(raw):{}}catch{throw Error("Réponse serveur invalide. Vérifie que les routes de compte sont installées dans server.js.")}
+  if(!response.ok||data.success===false)throw Error(data.error||data.message||`Erreur serveur (${response.status})`);
+  return data;
+}
+document.getElementById("accountOpen").addEventListener("click",async()=>{
+  accountNotice("Vérification du compte…");
+  accountDialog.showModal();
+  try{
+    const response=await fetch("/api/account/me",{credentials:"same-origin",headers:{"Accept":"application/json"}});
+    if(response.ok){const data=await response.json();updateAccountUI(data.user||data.account||null);accountNotice("")}
+    else if(response.status===401||response.status===404){updateAccountUI(null);accountNotice(response.status===404?"Les routes de compte ne sont pas encore disponibles dans server.js.":"")}
+    else{updateAccountUI(null);accountNotice("Impossible de vérifier la session du compte.")}
+  }catch{updateAccountUI(null);accountNotice("Connexion au service de compte indisponible.")}
+});
+document.getElementById("accountClose").addEventListener("click",()=>accountDialog.close());
+accountDialog.addEventListener("click",e=>{if(e.target===accountDialog)accountDialog.close()});
+document.getElementById("accountLoginTab").addEventListener("click",()=>showAccountForm("login"));
+document.getElementById("accountRegisterTab").addEventListener("click",()=>showAccountForm("register"));
+document.getElementById("accountBackRegister").addEventListener("click",()=>showAccountForm("register"));
+accountLoginForm.addEventListener("submit",async e=>{
+  e.preventDefault();const button=accountLoginForm.querySelector('button[type="submit"]');button.disabled=true;button.textContent="Connexion…";
+  try{
+    const identity=document.getElementById("accountLoginIdentity").value.trim();
+    const password=document.getElementById("accountLoginPassword").value;
+    const data=await accountRequest("/api/account/login",{identity,password});
+    updateAccountUI(data.user||data.account);accountLoginForm.reset();accountNotice("Connexion réussie.",true);
+    setTimeout(()=>accountDialog.close(),650);
+    // Recharge les conversations pour récupérer celles du compte authentifié.
+    if(typeof refreshConversations==="function")await refreshConversations();
+  }catch(error){accountNotice(error.message)}
+  finally{button.disabled=false;button.textContent="Se connecter"}
+});
+accountRegisterForm.addEventListener("submit",async e=>{
+  e.preventDefault();const button=document.getElementById("accountRegisterSubmit");button.disabled=true;button.textContent="Envoi…";
+  try{
+    const payload={email:document.getElementById("accountRegisterEmail").value.trim(),username:document.getElementById("accountRegisterUsername").value.trim(),password:document.getElementById("accountRegisterPassword").value};
+    const data=await accountRequest("/api/account/register",payload);
+    pendingRegistration=payload;accountNotice(data.message||"Code envoyé. Vérifie ta boîte e-mail.",true);showAccountForm("verify");
+  }catch(error){accountNotice(error.message)}
+  finally{button.disabled=false;button.textContent="Créer mon compte"}
+});
+accountVerifyForm.addEventListener("submit",async e=>{
+  e.preventDefault();if(!pendingRegistration){showAccountForm("register");accountNotice("Recommence la création de ton compte.");return}
+  const button=accountVerifyForm.querySelector('button[type="submit"]');button.disabled=true;button.textContent="Vérification…";
+  try{
+    const code=document.getElementById("accountVerifyCode").value.trim();
+    const data=await accountRequest("/api/account/verify-registration",{email:pendingRegistration.email,code});
+    updateAccountUI(data.user||data.account);accountRegisterForm.reset();accountVerifyForm.reset();pendingRegistration=null;accountNotice("Compte créé et e-mail vérifié.",true);
+    setTimeout(()=>accountDialog.close(),800);
+    if(typeof refreshConversations==="function")await refreshConversations();
+  }catch(error){accountNotice(error.message)}
+  finally{button.disabled=false;button.textContent="Vérifier mon e-mail"}
+});
+document.getElementById("accountLogout").addEventListener("click",async()=>{
+  const button=document.getElementById("accountLogout");button.disabled=true;
+  try{
+    await accountRequest("/api/account/logout",{});
+    updateAccountUI(null);showAccountForm("login");accountNotice("Déconnexion réussie.",true);
+    chats=[];activeChatId=null;saveChats();renderHistory();renderActiveChat();setPageTitle("Nouvelle discussion");
+  }catch(error){accountNotice(error.message)}
+  finally{button.disabled=false}
+});
+// Affiche le compte courant dans la barre latérale sans bloquer le chargement du chat.
+(async()=>{
+  try{
+    const response=await fetch("/api/account/me",{credentials:"same-origin",headers:{"Accept":"application/json"}});
+    if(response.ok){const data=await response.json();updateAccountUI(data.user||data.account||data)}
+    else updateAccountUI(null);
+  }catch{updateAccountUI(null)}
+})();
+
 
 // Enregistre le service worker PWA (le fichier doit être public/service-worker.js).
 if ("serviceWorker" in navigator) {
