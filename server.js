@@ -624,6 +624,182 @@ app.use(express.static(publicDir, {
 }));
 
 // ================================
+// CLIENT MCP RUSTUDIO (STREAMABLE HTTP)
+// ================================
+// Secrets exclusivement côté serveur :
+// RUSTUDIO_MCP_URL = endpoint MCP HTTPS
+// RUSTUDIO_MCP_TOKEN = valeur du token Bearer (ne jamais mettre dans le HTML)
+// Le token n'est ni renvoyé au navigateur ni écrit dans les logs.
+
+let ruStudioRpcId = 0;
+let ruStudioSessionId = null;
+let ruStudioProtocolVersion = "2025-03-26";
+let ruStudioToolsCache = [];
+let ruStudioConnectedAt = null;
+
+function getRuStudioConfig() {
+  const endpoint = String(process.env.RUSTUDIO_MCP_URL || "").trim();
+  const token = String(process.env.RUSTUDIO_MCP_TOKEN || "").trim();
+  if (!endpoint || !token) return null;
+  let parsed;
+  try { parsed = new URL(endpoint); } catch { return null; }
+  if (parsed.protocol !== "https:") return null;
+  return { endpoint: parsed.toString(), token };
+}
+
+function parseMcpResponseText(text) {
+  if (!text) return null;
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  try { return JSON.parse(trimmed); } catch {}
+  // Streamable HTTP peut renvoyer du SSE : récupérer le dernier événement JSON.
+  const events = trimmed.split(/\r?\n\r?\n/);
+  for (let i = events.length - 1; i >= 0; i--) {
+    const data = events[i].split(/\r?\n/)
+      .filter(line => line.startsWith("data:"))
+      .map(line => line.slice(5).trim())
+      .join("\n");
+    if (!data || data === "[DONE]") continue;
+    try { return JSON.parse(data); } catch {}
+  }
+  throw new Error("Réponse MCP JSON/SSE illisible.");
+}
+
+async function ruStudioRpc(method, params = {}, { notification = false } = {}) {
+  const config = getRuStudioConfig();
+  if (!config) throw new Error("Configuration RuStudio manquante ou invalide. Vérifie RUSTUDIO_MCP_URL et RUSTUDIO_MCP_TOKEN dans les variables secrètes du serveur.");
+
+  const id = notification ? undefined : ++ruStudioRpcId;
+  const body = { jsonrpc: "2.0", method, params };
+  if (!notification) body.id = id;
+
+  const headers = {
+    "Authorization": `Bearer ${config.token}`,
+    "Content-Type": "application/json",
+    "Accept": "application/json, text/event-stream",
+    "MCP-Protocol-Version": ruStudioProtocolVersion
+  };
+  if (ruStudioSessionId) headers["Mcp-Session-Id"] = ruStudioSessionId;
+
+  const response = await fetch(config.endpoint, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(30000)
+  });
+
+  const sessionId = response.headers.get("mcp-session-id");
+  if (sessionId) ruStudioSessionId = sessionId;
+  const responseText = await response.text();
+  if (!response.ok) {
+    const detail = responseText.slice(0, 500);
+    throw new Error(`RuStudio MCP HTTP ${response.status}${detail ? ` : ${detail}` : ""}`);
+  }
+  if (notification || response.status === 202 || !responseText.trim()) return null;
+
+  const payload = parseMcpResponseText(responseText);
+  if (payload?.error) {
+    throw new Error(payload.error.message || "Erreur JSON-RPC RuStudio.");
+  }
+  if (payload?.id !== undefined && payload.id !== id) {
+    throw new Error("Réponse MCP reçue avec un identifiant inattendu.");
+  }
+  return payload?.result ?? payload;
+}
+
+async function connectRuStudioMcp() {
+  // Le serveur RuStudio utilise un relais HTTP ; le handshake MCP initialise
+  // une session cliente, puis récupère la liste réelle des outils.
+  const initialize = await ruStudioRpc("initialize", {
+    protocolVersion: ruStudioProtocolVersion,
+    capabilities: {},
+    clientInfo: { name: "Demon City IA", version: "1.0.0" }
+  });
+
+  if (initialize?.protocolVersion) {
+    ruStudioProtocolVersion = initialize.protocolVersion;
+  }
+  await ruStudioRpc("notifications/initialized", {}, { notification: true });
+  const listed = await ruStudioRpc("tools/list", {});
+  ruStudioToolsCache = Array.isArray(listed?.tools) ? listed.tools : [];
+  ruStudioConnectedAt = new Date().toISOString();
+  return {
+    connected: true,
+    serverInfo: initialize?.serverInfo || null,
+    protocolVersion: ruStudioProtocolVersion,
+    tools: ruStudioToolsCache.map(tool => ({
+      name: tool.name,
+      description: tool.description || "",
+      inputSchema: tool.inputSchema || { type: "object", properties: {} }
+    }))
+  };
+}
+
+function ruStudioPublicStatus() {
+  const configured = Boolean(getRuStudioConfig());
+  return {
+    configured,
+    connected: Boolean(ruStudioConnectedAt),
+    connectedAt: ruStudioConnectedAt,
+    toolCount: ruStudioToolsCache.length,
+    tools: ruStudioToolsCache.map(tool => ({
+      name: tool.name,
+      description: tool.description || ""
+    })),
+    message: configured
+      ? (ruStudioConnectedAt ? "RuStudio MCP connecté." : "Configuration présente ; connexion à vérifier.")
+      : "Configuration serveur incomplète. Le token doit rester dans les variables secrètes du backend."
+  };
+}
+
+// Routes protégées : elles sont déclarées après le middleware d'authentification.
+app.get("/api/rustudio/status", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ success: true, ...ruStudioPublicStatus() });
+});
+
+app.post("/api/rustudio/connect", async (req, res) => {
+  try {
+    const result = await connectRuStudioMcp();
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    ruStudioConnectedAt = null;
+    ruStudioToolsCache = [];
+    console.error("Erreur connexion RuStudio MCP :", error.message);
+    return res.status(502).json({
+      success: false,
+      error: error.message.slice(0, 500),
+      ...ruStudioPublicStatus()
+    });
+  }
+});
+
+app.post("/api/rustudio/tools/call", async (req, res) => {
+  const name = req.body?.name;
+  const args = req.body?.arguments ?? {};
+  if (typeof name !== "string" || !name || name.length > 200 ||
+      !args || typeof args !== "object" || Array.isArray(args)) {
+    return res.status(400).json({ success: false, error: "Nom d'outil ou arguments invalides." });
+  }
+  if (!ruStudioConnectedAt) {
+    return res.status(409).json({ success: false, error: "RuStudio n'est pas connecté. Lance d'abord la connexion." });
+  }
+  const tool = ruStudioToolsCache.find(item => item.name === name);
+  if (!tool) {
+    return res.status(404).json({ success: false, error: "Cet outil n'est pas dans la liste fournie par RuStudio." });
+  }
+  try {
+    const result = await ruStudioRpc("tools/call", { name, arguments: args });
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ success: true, result });
+  } catch (error) {
+    console.error("Erreur appel outil RuStudio :", error.message);
+    return res.status(502).json({ success: false, error: error.message.slice(0, 500) });
+  }
+});
+
+// ================================
 // PROMPT DEMON CITY IA
 // ================================
 
@@ -1482,7 +1658,8 @@ app.get("/status", (req, res) => {
     falixConfigured: Boolean(process.env.FALIX_API_KEY),
     webSearchEnabled: true,
     demonScriptEnabled: true,
-    demonCodeEnabled: true
+    demonCodeEnabled: true,
+    ruStudioConfigured: Boolean(getRuStudioConfig())
   });
 });
 
