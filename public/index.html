@@ -334,50 +334,63 @@ async function sendMessage(text,options={}){
       throw Error(data.error||`Erreur serveur (${response.status})`);
     }
 
-    if(!response.body)throw Error("Le flux de réponse est indisponible.");
+    if(!response.body)throw Error("La réponse du serveur est indisponible.");
 
-    const reader=response.body.getReader();
-    const decoder=new TextDecoder();
-    let buffer="";
     let finalData=null;
+    const contentType=(response.headers.get("content-type")||"").toLowerCase();
 
-    function handleEvent(raw){
-      const line=raw.split(/\r?\n/).find(x=>x.startsWith("data:"));
-      if(!line)return;
-      let event;
-      try{event=JSON.parse(line.slice(5).trim())}catch{return}
-
-      if(event.type==="token"){
-        streamedText+=event.token||"";
-        loading.classList.remove("markdown");
-        loading.textContent=streamedText;
-        scrollToBottom();
-      }else if(event.type==="replace"){
-        streamedText=event.text||"";
-        loading.classList.remove("markdown");
-        loading.textContent=streamedText;
-        scrollToBottom();
-      }else if(event.type==="done"){
-        finalData=event;
-        completed=true;
-      }else if(event.type==="error"){
-        throw Error(event.error||"Une erreur est survenue pendant la génération.");
+    // Le serveur actuel renvoie du JSON. On garde aussi la prise en charge SSE
+    // pour les versions qui diffusent les réponses progressivement.
+    if(contentType.includes("application/json")){
+      finalData=await response.json();
+      if(finalData?.success!==true){
+        throw Error(finalData?.error||"Le serveur n'a pas pu générer de réponse.");
       }
+      streamedText=typeof finalData.reply==="string"?finalData.reply:"";
+      completed=true;
+    }else{
+      const reader=response.body.getReader();
+      const decoder=new TextDecoder();
+      let buffer="";
+
+      function handleEvent(raw){
+        const line=raw.split(/\r?\n/).find(x=>x.startsWith("data:"));
+        if(!line)return;
+        let event;
+        try{event=JSON.parse(line.slice(5).trim())}catch{return}
+
+        if(event.type==="token"){
+          streamedText+=event.token||"";
+          loading.classList.remove("markdown");
+          loading.textContent=streamedText;
+          scrollToBottom();
+        }else if(event.type==="replace"){
+          streamedText=event.text||"";
+          loading.classList.remove("markdown");
+          loading.textContent=streamedText;
+          scrollToBottom();
+        }else if(event.type==="done"){
+          finalData=event;
+          completed=true;
+        }else if(event.type==="error"){
+          throw Error(event.error||"Une erreur est survenue pendant la génération.");
+        }
+      }
+
+      while(true){
+        const {value,done}=await reader.read();
+        if(done)break;
+        buffer+=decoder.decode(value,{stream:true});
+        const packets=buffer.split(/\r?\n\r?\n/);
+        buffer=packets.pop()||"";
+        for(const packet of packets)handleEvent(packet);
+      }
+
+      buffer+=decoder.decode();
+      if(buffer.trim())handleEvent(buffer);
     }
 
-    while(true){
-      const {value,done}=await reader.read();
-      if(done)break;
-      buffer+=decoder.decode(value,{stream:true});
-      const packets=buffer.split(/\r?\n\r?\n/);
-      buffer=packets.pop()||"";
-      for(const packet of packets)handleEvent(packet);
-    }
-
-    buffer+=decoder.decode();
-    if(buffer.trim())handleEvent(buffer);
-
-    if(!completed||!finalData)throw Error("La connexion s'est terminée avant la fin de la réponse.");
+    if(!completed||!finalData)throw Error("La réponse du serveur est incomplète.");
 
     const answer=finalData.reply||streamedText;
     thinkingIndicator.remove();
