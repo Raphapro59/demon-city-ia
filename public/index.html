@@ -191,20 +191,25 @@
   <section class="demon-hero">
    <div class="demon-hero-mark">D</div>
    <h1>Bonjour, je suis Demon IA.</h1>
-   <p>Ton espace dédié à la création et à la modification de ton expérience Roblox avec RuStudio. L'interface est prête ; la connexion MCP sera activée dans une prochaine étape.</p>
+   <p>Ton espace dédié à la création et à la modification de ton expérience Roblox avec RuStudio. Connecte ton serveur MCP pour afficher ses outils et les utiliser ici.</p>
    <div class="demon-connection">
     <div class="demon-connection-info"><span class="demon-connection-dot" id="ruStudioStatusDot"></span><span><strong id="ruStudioStatus">RuStudio non connecté</strong><small>Serveur MCP · Streamable HTTP</small></span></div>
     <button class="demon-connect" id="ruStudioConnect" type="button">Connecter RuStudio</button>
    </div>
   </section>
-  <div class="demon-note" id="ruStudioNotice" role="status" aria-live="polite">Le branchement MCP n'est pas encore configuré. Lorsque la connexion sera développée, l'autorisation s'effectuera directement sur RuStudio : aucun token ne sera demandé ni stocké dans Demon City IA.</div>
-  <h2 class="demon-section-title">Que veux-tu créer ?</h2>
-  <div class="demon-tools">
-   <button class="demon-tool" type="button" disabled><span class="demon-tool-icon">▣</span><strong>Créer un objet</strong><small>Ajouter des éléments à ton expérience</small></button>
-   <button class="demon-tool" type="button" disabled><span class="demon-tool-icon">⌘</span><strong>Écrire un script</strong><small>Développer des scripts Roblox</small></button>
-   <button class="demon-tool" type="button" disabled><span class="demon-tool-icon">◇</span><strong>Modifier une scène</strong><small>Organiser et modifier ton univers</small></button>
-  </div>
-  <section class="demon-workspace"><strong>Espace de travail Roblox</strong><p>Une fois RuStudio connecté et le serveur MCP validé, les outils disponibles et les demandes d'autorisation apparaîtront ici. Les validations resteront gérées par RuStudio.</p></section>
+  <div class="demon-note" id="ruStudioNotice" role="status" aria-live="polite">Le token reste uniquement dans les variables secrètes du serveur. Clique sur « Connecter RuStudio » pour lancer la négociation MCP ; aucune redirection ni saisie de token dans Demon City IA n'est nécessaire.</div>
+  <h2 class="demon-section-title">Outils disponibles dans RuStudio</h2>
+  <div class="demon-tools" id="ruStudioTools"><div class="demon-workspace"><strong>En attente de connexion</strong><p>Les outils seront chargés automatiquement après une connexion MCP réussie.</p></div></div>
+  <section class="demon-workspace" id="ruStudioRunner">
+   <strong>Utiliser un outil MCP</strong>
+   <p>Choisis un outil, renseigne ses arguments au format JSON, puis lance-le. RuStudio conserve ses propres demandes de confirmation pour les écritures.</p>
+   <label for="ruStudioToolSelect" style="display:block;margin:12px 0 6px;font-size:12px">Outil</label>
+   <select id="ruStudioToolSelect" style="width:100%;padding:11px;border:1px solid #51404b;border-radius:10px;background:#171316;color:white"><option value="">Connecte RuStudio pour charger les outils</option></select>
+   <label for="ruStudioArguments" style="display:block;margin:12px 0 6px;font-size:12px">Arguments JSON</label>
+   <textarea id="ruStudioArguments" rows="5" spellcheck="false" style="width:100%;padding:12px;border:1px solid #51404b;border-radius:10px;background:#171316;color:white;font:12px ui-monospace,monospace;resize:vertical">{}</textarea>
+   <button class="demon-connect" id="ruStudioRunTool" type="button" disabled style="margin-top:12px">Exécuter l'outil</button>
+   <pre id="ruStudioToolResult" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto;color:#d9cbd6;font-size:11px"></pre>
+  </section>
  </div>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
@@ -454,9 +459,94 @@ function openGeneralChat(){
   document.querySelector(".model").textContent="Assistant IA · Demon City";
 }
 document.getElementById("demonIaNav").addEventListener("click",openDemonIa);
-document.getElementById("ruStudioConnect").addEventListener("click",()=>{
-  document.getElementById("ruStudioNotice").textContent="La connexion RuStudio n'est pas encore branchée côté serveur. Aucun token ne doit être collé ici : il sera saisi directement sur la page d'autorisation RuStudio lorsque l'intégration sera prête.";
+const ruStudioConnectButton=document.getElementById("ruStudioConnect");
+const ruStudioStatusLabel=document.getElementById("ruStudioStatus");
+const ruStudioStatusDot=document.getElementById("ruStudioStatusDot");
+const ruStudioNotice=document.getElementById("ruStudioNotice");
+const ruStudioToolsBox=document.getElementById("ruStudioTools");
+const ruStudioToolSelect=document.getElementById("ruStudioToolSelect");
+const ruStudioArguments=document.getElementById("ruStudioArguments");
+const ruStudioRunButton=document.getElementById("ruStudioRunTool");
+const ruStudioToolResult=document.getElementById("ruStudioToolResult");
+let ruStudioTools=[];
+function setRuStudioState(connected,label){
+  ruStudioStatusLabel.textContent=label;
+  ruStudioStatusDot.style.background=connected?"#48c78e":"#e16c80";
+  ruStudioStatusDot.style.boxShadow=connected?"0 0 12px #48c78e66":"0 0 12px #e16c8066";
+}
+function renderRuStudioTools(tools){
+  ruStudioTools=Array.isArray(tools)?tools:[];
+  ruStudioToolsBox.replaceChildren();
+  ruStudioToolSelect.replaceChildren();
+  if(!ruStudioTools.length){
+    const empty=document.createElement("div");empty.className="demon-workspace";
+    const strong=document.createElement("strong");strong.textContent="Aucun outil annoncé";
+    const p=document.createElement("p");p.textContent="RuStudio est joignable, mais n'a renvoyé aucun outil MCP.";
+    empty.append(strong,p);ruStudioToolsBox.append(empty);
+    const option=document.createElement("option");option.value="";option.textContent="Aucun outil disponible";ruStudioToolSelect.append(option);
+    ruStudioRunButton.disabled=true;return;
+  }
+  for(const tool of ruStudioTools){
+    const card=document.createElement("div");card.className="demon-tool";
+    const name=document.createElement("strong");name.textContent=tool.name;
+    const description=document.createElement("small");description.textContent=tool.description||"Outil MCP RuStudio";
+    card.append(name,description);ruStudioToolsBox.append(card);
+    const option=document.createElement("option");option.value=tool.name;option.textContent=tool.name;ruStudioToolSelect.append(option);
+  }
+  ruStudioRunButton.disabled=false;
+  const first=ruStudioTools[0];
+  if(first?.inputSchema?.properties){ruStudioArguments.value=JSON.stringify(Object.fromEntries(Object.entries(first.inputSchema.properties).map(([key,schema])=>[key,schema.default??(schema.type==="boolean"?false:schema.type==="number"||schema.type==="integer"?0:schema.type==="array"?[]:schema.type==="object"?{}:"")])),null,2)}
+}
+async function refreshRuStudioStatus(){
+  try{
+    const response=await fetch("/api/rustudio/status",{credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"},signal:AbortSignal.timeout(10000)});
+    const data=await response.json();
+    if(!response.ok||!data.success)throw new Error(data.error||"Statut RuStudio indisponible.");
+    if(data.connected){setRuStudioState(true,"RuStudio connecté · "+(data.toolCount||0)+" outil(s)");renderRuStudioTools(data.tools||[]);}
+    else if(data.configured){setRuStudioState(false,"RuStudio configuré · non connecté");}
+    else{setRuStudioState(false,"RuStudio non configuré");}
+    return data;
+  }catch(error){setRuStudioState(false,"Statut RuStudio indisponible");return null;}
+}
+ruStudioConnectButton.addEventListener("click",async()=>{
+  ruStudioConnectButton.disabled=true;ruStudioConnectButton.textContent="Connexion MCP…";
+  ruStudioNotice.textContent="Demon City IA contacte l'endpoint MCP RuStudio depuis le serveur et charge la liste des outils. Le token reste côté serveur.";
+  setRuStudioState(false,"Connexion en cours…");
+  try{
+    const response=await fetch("/api/rustudio/connect",{method:"POST",credentials:"same-origin",headers:{Accept:"application/json","Content-Type":"application/json"},body:"{}",signal:AbortSignal.timeout(40000)});
+    const data=await response.json().catch(()=>({}));
+    if(!response.ok||!data.success)throw new Error(data.error||`Connexion refusée (${response.status}).`);
+    renderRuStudioTools(data.tools||[]);
+    setRuStudioState(true,"RuStudio connecté · "+ruStudioTools.length+" outil(s)");
+    ruStudioNotice.textContent="Connexion MCP réussie. Les outils annoncés par RuStudio sont chargés. Les confirmations d'écriture restent gérées par RuStudio.";
+  }catch(error){
+    setRuStudioState(false,"Connexion RuStudio échouée");
+    ruStudioNotice.textContent="Échec de connexion : "+error.message+" Vérifie les variables RUSTUDIO_MCP_URL et RUSTUDIO_MCP_TOKEN dans Render, puis consulte les logs du serveur. Ne colle jamais le token ici.";
+  }finally{ruStudioConnectButton.disabled=false;ruStudioConnectButton.textContent="Réessayer la connexion";}
 });
+ruStudioToolSelect.addEventListener("change",()=>{
+  const tool=ruStudioTools.find(item=>item.name===ruStudioToolSelect.value);
+  const properties=tool?.inputSchema?.properties||{};
+  const defaults={};
+  for(const [key,schema] of Object.entries(properties))defaults[key]=schema.default??(schema.type==="boolean"?false:schema.type==="number"||schema.type==="integer"?0:schema.type==="array"?[]:schema.type==="object"?{}:"");
+  ruStudioArguments.value=JSON.stringify(defaults,null,2);
+});
+ruStudioRunButton.addEventListener("click",async()=>{
+  const name=ruStudioToolSelect.value;
+  if(!name)return;
+  let args;
+  try{args=JSON.parse(ruStudioArguments.value||"{}");if(!args||typeof args!=="object"||Array.isArray(args))throw new Error("Les arguments doivent être un objet JSON.");}
+  catch(error){ruStudioToolResult.textContent="JSON invalide : "+error.message;return;}
+  ruStudioRunButton.disabled=true;ruStudioRunButton.textContent="Exécution…";ruStudioToolResult.textContent="Appel de "+name+"…";
+  try{
+    const response=await fetch("/api/rustudio/tools/call",{method:"POST",credentials:"same-origin",headers:{Accept:"application/json","Content-Type":"application/json"},body:JSON.stringify({name,arguments:args}),signal:AbortSignal.timeout(60000)});
+    const data=await response.json().catch(()=>({}));
+    if(!response.ok||!data.success)throw new Error(data.error||`Erreur MCP (${response.status}).`);
+    ruStudioToolResult.textContent=JSON.stringify(data.result,null,2);
+  }catch(error){ruStudioToolResult.textContent="Erreur : "+error.message;}
+  finally{ruStudioRunButton.disabled=false;ruStudioRunButton.textContent="Exécuter l'outil";}
+});
+refreshRuStudioStatus();
 document.getElementById("menuBtn").addEventListener("click",()=>document.body.classList.add("menu-open"));document.getElementById("overlay").addEventListener("click",closeMobileMenu);document.getElementById("newChat").addEventListener("click",()=>{openGeneralChat();createChat()});
 loadChats();renderHistory();if(chats.length){activeChatId=chats[0].id;setPageTitle(chats[0].title);renderActiveChat()}else{activeChatId=null;renderActiveChat()}refreshConversations();checkStatus();
 
