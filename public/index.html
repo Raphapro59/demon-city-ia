@@ -89,6 +89,27 @@
 .account-profile strong{display:block;font-size:13px}.account-profile small{color:var(--muted);font-size:11px}
 .account-actions{display:flex;justify-content:flex-end;gap:8px}
 
+
+/* Espace Demon IA / RuStudio — interface préparatoire */
+.demon-nav{display:flex;align-items:center;gap:10px;width:100%;margin-top:-5px;padding:11px 13px;border:1px solid #633149;border-radius:12px;background:linear-gradient(110deg,#321b2a,#211720);color:#ffe8f0;text-align:left;font-weight:750}
+.demon-nav:hover,.demon-nav.active{border-color:#e05b8b;background:linear-gradient(110deg,#51233a,#2c1b29)}
+.demon-nav-icon{width:28px;height:28px;display:grid;place-items:center;border-radius:9px;background:#6c2342;color:#ffc2d5;font-size:16px}
+.demon-view{display:none;flex:1;min-height:0;width:100%;max-width:980px;margin:0 auto;padding:clamp(20px,4vw,42px) clamp(14px,4vw,38px);overflow-y:auto;flex-direction:column;gap:20px}
+.demon-ia-active .demon-view{display:flex}
+.demon-ia-active #conversation,.demon-ia-active .composer-wrap{display:none}
+.demon-hero{padding:clamp(20px,4vw,34px);border:1px solid #593044;border-radius:20px;background:radial-gradient(ellipse at 90% 0%,#8d245044,transparent 55%),linear-gradient(145deg,#241722,#151119)}
+.demon-hero-mark{width:54px;height:54px;display:grid;place-items:center;margin-bottom:18px;border:1px solid #a34a6d;border-radius:17px;background:linear-gradient(145deg,#e65b8a,#741d43);font-size:23px;font-weight:900;box-shadow:0 8px 26px #bd326044}
+.demon-hero h1{margin:0 0 9px;font-size:clamp(25px,4vw,34px);letter-spacing:-.8px}.demon-hero p{max-width:650px;margin:0;color:#c0afbd;font-size:13px}
+.demon-connection{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-top:22px;padding:14px;border:1px solid #493342;border-radius:13px;background:#110e14}
+.demon-connection-info{display:flex;align-items:center;gap:10px}.demon-connection-dot{width:9px;height:9px;border-radius:50%;background:#e16c80;box-shadow:0 0 12px #e16c8066}.demon-connection-info strong{display:block;font-size:12px}.demon-connection-info small{display:block;color:var(--muted);font-size:11px}
+.demon-connect{padding:10px 15px;border:0;border-radius:10px;background:linear-gradient(145deg,#e64c7b,#a71f4f);color:white;font-weight:800}.demon-connect:hover{filter:brightness(1.1)}
+.demon-note{padding:12px 14px;border:1px solid #57404d;border-radius:11px;background:#211923;color:#cdbdca;font-size:12px;line-height:1.6}
+.demon-section-title{margin:4px 0 -8px;font-size:14px;font-weight:800}.demon-tools{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:11px}
+.demon-tool{min-height:112px;padding:16px;border:1px solid #3d2c3a;border-radius:14px;background:linear-gradient(145deg,#211923,#15121a);color:#f4eaf1;text-align:left}
+.demon-tool:disabled{opacity:.68;cursor:not-allowed}.demon-tool-icon{display:block;margin-bottom:10px;color:#f28aad;font-size:21px}.demon-tool strong{display:block;margin-bottom:4px;font-size:12px}.demon-tool small{color:var(--muted);font-size:11px}
+.demon-workspace{min-height:145px;padding:18px;border:1px dashed #634356;border-radius:15px;background:#151119}.demon-workspace strong{display:block;margin-bottom:7px;font-size:13px}.demon-workspace p{max-width:650px;margin:0;color:var(--muted);font-size:12px}
+@media(max-width:760px){.demon-view{padding:20px 14px}.demon-tools{grid-template-columns:1fr}.demon-tool{min-height:85px}.demon-connection{align-items:flex-start}.demon-connect{width:100%}}
+
 </style>
 </head>
 <body>
@@ -96,6 +117,7 @@
 <aside class="sidebar" id="sidebar">
  <div class="brand"><div class="mark">DC</div><div><strong>Demon City IA</strong><small>Assistant de Demon City</small></div></div>
  <button class="new-chat" id="newChat"><span>＋</span><span>Nouvelle discussion</span></button>
+ <button class="demon-nav" id="demonIaNav" type="button" aria-label="Ouvrir Demon IA"><span class="demon-nav-icon">◆</span><span>Demon IA · Roblox</span></button>
  <div class="search-box"><span class="search-icon">⌕</span><input id="historySearch" type="search" placeholder="Rechercher une discussion…"></div>
  <div class="history-area"><div class="history-heading">Épinglées</div><div id="pinnedHistory"></div><div class="history-heading">Discussions</div><div id="normalHistory"></div></div>
  <div class="sidebar-bottom"><button class="account-open" id="accountOpen" type="button"><span class="account-avatar" id="accountAvatar">?</span><span><strong id="accountDisplayName">Mon compte</strong><small id="accountDisplaySub">Connexion / inscription</small></span></button><button class="memory-button" id="memoryBtn" type="button">✧ Mémoire intelligente</button><div class="profile"><div class="avatar">DC</div><div><strong>Demon City</strong><small>Projet Minecraft Bedrock</small></div></div></div>
@@ -158,7 +180,25 @@
    <button class="suggestion" data-prompt="Je veux travailler sur DemonGuard."><b>Développer DemonGuard</b><span>Add-on et outils d'administration</span></button>
   </div></div>
  </section>
- <div class="composer-wrap"><form class="composer" id="chatForm"><textarea id="prompt" rows="1" placeholder="Écris à Demon City IA…" autocomplete="off"></textarea><button class="send" id="sendBtn" type="submit" aria-label="Envoyer">↑</button></form><div class="disclaimer">Demon City IA peut faire des erreurs. Vérifie les actions importantes avant confirmation.</div></div>
+ <div class="demon-view" id="demonIaView" aria-label="Espace Demon IA">
+  <section class="demon-hero">
+   <div class="demon-hero-mark">D</div>
+   <h1>Bonjour, je suis Demon IA.</h1>
+   <p>Ton espace dédié à la création et à la modification de ton expérience Roblox avec RuStudio. L'interface est prête ; la connexion MCP sera activée dans une prochaine étape.</p>
+   <div class="demon-connection">
+    <div class="demon-connection-info"><span class="demon-connection-dot" id="ruStudioStatusDot"></span><span><strong id="ruStudioStatus">RuStudio non connecté</strong><small>Serveur MCP · Streamable HTTP</small></span></div>
+    <button class="demon-connect" id="ruStudioConnect" type="button">Connecter RuStudio</button>
+   </div>
+  </section>
+  <div class="demon-note" id="ruStudioNotice" role="status" aria-live="polite">Le branchement MCP n'est pas encore configuré. Lorsque la connexion sera développée, l'autorisation s'effectuera directement sur RuStudio : aucun token ne sera demandé ni stocké dans Demon City IA.</div>
+  <h2 class="demon-section-title">Que veux-tu créer ?</h2>
+  <div class="demon-tools">
+   <button class="demon-tool" type="button" disabled><span class="demon-tool-icon">▣</span><strong>Créer un objet</strong><small>Ajouter des éléments à ton expérience</small></button>
+   <button class="demon-tool" type="button" disabled><span class="demon-tool-icon">⌘</span><strong>Écrire un script</strong><small>Développer des scripts Roblox</small></button>
+   <button class="demon-tool" type="button" disabled><span class="demon-tool-icon">◇</span><strong>Modifier une scène</strong><small>Organiser et modifier ton univers</small></button>
+  </div>
+  <section class="demon-workspace"><strong>Espace de travail Roblox</strong><p>Une fois RuStudio connecté et le serveur MCP validé, les outils disponibles et les demandes d'autorisation apparaîtront ici. Les validations resteront gérées par RuStudio.</p></section>
+ </div>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.2.6/purify.min.js"></script>
@@ -372,7 +412,25 @@ form.addEventListener("submit",e=>{e.preventDefault();sendMessage(promptBox.valu
 conversation.addEventListener("click",e=>{const b=e.target.closest("[data-prompt]");if(b)sendMessage(b.dataset.prompt)});
 async function checkStatus(){const dot=document.getElementById("statusDot"),label=document.getElementById("statusText");try{const r=await fetch("/status"),d=await r.json();if(!r.ok||!d.success)throw Error("Statut indisponible");if(d.aiConfigured&&d.falixConfigured){dot.classList.remove("offline");label.textContent="IA en ligne · Falix connecté"}else{dot.classList.add("offline");label.textContent="Configuration incomplète"}}catch{dot.classList.add("offline");label.textContent="Connexion indisponible"}}
 function closeMobileMenu(){document.body.classList.remove("menu-open")}
-document.getElementById("menuBtn").addEventListener("click",()=>document.body.classList.add("menu-open"));document.getElementById("overlay").addEventListener("click",closeMobileMenu);document.getElementById("newChat").addEventListener("click",createChat);
+function openDemonIa(){
+  document.body.classList.add("demon-ia-active");
+  document.getElementById("demonIaNav").classList.add("active");
+  pageTitle.textContent="Demon IA · Roblox";
+  document.querySelector(".model").textContent="Assistant Roblox · RuStudio MCP";
+  closeMobileMenu();
+}
+function openGeneralChat(){
+  document.body.classList.remove("demon-ia-active");
+  document.getElementById("demonIaNav").classList.remove("active");
+  const active=getActiveChat();
+  pageTitle.textContent=active?.title||"Nouvelle discussion";
+  document.querySelector(".model").textContent="Assistant IA · Demon City";
+}
+document.getElementById("demonIaNav").addEventListener("click",openDemonIa);
+document.getElementById("ruStudioConnect").addEventListener("click",()=>{
+  document.getElementById("ruStudioNotice").textContent="La connexion RuStudio n'est pas encore branchée côté serveur. Aucun token ne doit être collé ici : il sera saisi directement sur la page d'autorisation RuStudio lorsque l'intégration sera prête.";
+});
+document.getElementById("menuBtn").addEventListener("click",()=>document.body.classList.add("menu-open"));document.getElementById("overlay").addEventListener("click",closeMobileMenu);document.getElementById("newChat").addEventListener("click",()=>{openGeneralChat();createChat()});
 loadChats();renderHistory();if(chats.length){activeChatId=chats[0].id;setPageTitle(chats[0].title);renderActiveChat()}else{activeChatId=null;renderActiveChat()}refreshConversations();checkStatus();
 
 
