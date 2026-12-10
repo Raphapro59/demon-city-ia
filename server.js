@@ -2024,9 +2024,55 @@ app.delete("/api/conversations/:id", async (req, res) => {
 // APPEL GROQ
 // ================================
 
-async function callGroq(apiKey, messages, includeTools = true) {
+function getRuStudioGroqToolDefinitions() {
+  if (!ruStudioConnectedAt || !Array.isArray(ruStudioToolsCache)) {
+    return { tools: [], toolMap: new Map() };
+  }
+
+  const tools = [];
+  const toolMap = new Map();
+
+  ruStudioToolsCache.forEach((mcpTool, index) => {
+    if (!mcpTool || typeof mcpTool.name !== "string" || !mcpTool.name.trim()) return;
+
+    // Les noms exposés à Groq sont préfixés pour éviter les collisions avec Falix.
+    const safeName = mcpTool.name.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 40) || "tool";
+    const groqName = `rustudio_${index}_${safeName}`.slice(0, 64);
+    const schema = mcpTool.inputSchema && typeof mcpTool.inputSchema === "object"
+      ? mcpTool.inputSchema
+      : { type: "object", properties: {} };
+
+    tools.push({
+      type: "function",
+      function: {
+        name: groqName,
+        description: `[RuStudio MCP] ${String(mcpTool.description || `Appeler l'outil RuStudio ${mcpTool.name}`).slice(0, 1000)}`,
+        parameters: schema
+      }
+    });
+    toolMap.set(groqName, mcpTool.name);
+  });
+
+  return { tools, toolMap };
+}
+
+function getRuStudioSystemContext() {
+  if (!ruStudioConnectedAt) {
+    return `
+
+ÉTAT RUSTUDIO MCP : RuStudio n'est pas connecté à cette instance du serveur. Ne prétends pas pouvoir lire ou modifier l'expérience Roblox. Explique que l'utilisateur doit cliquer sur « Connecter RuStudio » dans l'espace RuStudio.`;
+  }
+
+  const names = ruStudioToolsCache.map(tool => `- ${tool.name}: ${tool.description || "Aucune description fournie."}`);
+  return `
+
+ÉTAT RUSTUDIO MCP : RuStudio est connecté. Tu as accès aux outils MCP suivants via les fonctions rustudio_* qui te sont fournies. Utilise-les lorsque la demande concerne l'expérience RuStudio. N'affirme pas qu'une action est terminée avant d'avoir reçu le résultat de l'outil.
+${names.join("\n") || "Aucun outil n'a été annoncé par RuStudio."}`;
+}
+
+async function callGroq(apiKey, messages, includeTools = true, extraTools = []) {
   const tools = includeTools
-    ? [...availableTools, { type: "browser_search" }]
+    ? [...availableTools, ...extraTools, { type: "browser_search" }]
     : [{ type: "browser_search" }];
 
   const response = await fetch(
@@ -2113,13 +2159,14 @@ app.post("/chat", async (req, res) => {
 
     const history = await getConversationHistory(conversation.id);
 
+    const { tools: ruStudioGroqTools, toolMap: ruStudioToolMap } = getRuStudioGroqToolDefinitions();
     const messages = [
-      { role: "system", content: SYSTEM_PROMPT },
+      { role: "system", content: SYSTEM_PROMPT + getRuStudioSystemContext() },
       ...history,
       { role: "user", content: userMessage.trim() }
     ];
 
-    const assistantMessage = await callGroq(apiKey, messages);
+    const assistantMessage = await callGroq(apiKey, messages, true, ruStudioGroqTools);
 
     if (!assistantMessage) {
       throw new Error("Groq n'a pas renvoyé de réponse.");
@@ -2230,6 +2277,30 @@ app.post("/chat", async (req, res) => {
               confirmationRequired: true,
               path: args.path
             });
+          } else if (ruStudioToolMap.has(functionName)) {
+            if (!ruStudioConnectedAt) {
+              throw new Error("RuStudio n'est plus connecté. Reconnecte-le depuis l'espace RuStudio.");
+            }
+
+            const mcpToolName = ruStudioToolMap.get(functionName);
+            const allowedTool = ruStudioToolsCache.find(tool => tool.name === mcpToolName);
+            if (!allowedTool) {
+              throw new Error("Cet outil RuStudio n'est plus disponible. Recharge la connexion MCP.");
+            }
+
+            const mcpResult = await ruStudioRpc("tools/call", {
+              name: mcpToolName,
+              arguments: args
+            });
+
+            const serialized = JSON.stringify({
+              success: true,
+              tool: mcpToolName,
+              result: mcpResult
+            });
+            toolResult = serialized.length > 30000
+              ? serialized.slice(0, 30000) + "\n[Résultat tronqué pour respecter la limite de contexte.]"
+              : serialized;
           } else {
             toolResult = JSON.stringify({
               success: false,
