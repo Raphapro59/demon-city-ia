@@ -180,6 +180,13 @@
    <button class="suggestion" data-prompt="Je veux travailler sur DemonGuard."><b>Développer DemonGuard</b><span>Add-on et outils d'administration</span></button>
   </div></div>
  </section>
+ <div class="composer-wrap" id="composerWrap">
+  <form class="composer" id="chatForm" autocomplete="off">
+   <textarea id="prompt" rows="1" placeholder="Écris ton message à Demon City IA…" aria-label="Écris ton message à Demon City IA" required></textarea>
+   <button class="send" id="sendBtn" type="submit" aria-label="Envoyer le message">↑</button>
+  </form>
+  <div class="disclaimer">Demon City IA peut faire des erreurs. Vérifie les informations importantes.</div>
+ </div>
  <div class="demon-view" id="demonIaView" aria-label="Espace Demon IA">
   <section class="demon-hero">
    <div class="demon-hero-mark">D</div>
@@ -216,7 +223,7 @@ function getActiveChat(){return chats.find(c=>c.id===activeChatId)||null}
 function setPageTitle(t){pageTitle.textContent=t||"Nouvelle discussion"}
 function generateTitle(text){let s=String(text||"").replace(/```[\s\S]*?```/g," ").replace(/`([^`]+)`/g,"$1").replace(/https?:\/\/\S+/g,"").replace(/[#*_~]/g,"").replace(/\s+/g," ").trim().replace(/[.!?]+$/,"");if(!s)return"Nouvelle discussion";let w=s.split(" ");if(w.length>7)s=w.slice(0,7).join(" ");if(s.length>45)s=s.slice(0,42).trim()+"…";return s.charAt(0).toUpperCase()+s.slice(1)}
 async function apiRequest(url,options={}){const headers={"Accept":"application/json",...(options.body?{"Content-Type":"application/json"}:{}),...(options.headers||{})};const response=await fetch(url,{credentials:"same-origin",...options,headers});const raw=await response.text();let data={};try{data=raw?JSON.parse(raw):{}}catch{if(response.redirected&&new URL(response.url,location.href).pathname==="/login"){location.assign("/login");throw Error("Ta session a expiré. Reconnecte-toi.")}throw Error(`Le serveur a renvoyé une réponse non JSON pour ${url} (HTTP ${response.status}). Vérifie la route côté serveur.`)}if(response.status===401){location.assign("/login");throw Error(data.error||"Ta session a expiré. Reconnecte-toi.")}if(!response.ok||data.success===false)throw Error(data.error||data.message||`Erreur serveur (${response.status})`);return data}
-function createChat(){const c={id:makeId(),serverId:null,title:"Nouvelle discussion",messages:[],pinned:false,createdAt:Date.now(),updatedAt:Date.now()};chats.unshift(c);activeChatId=c.id;saveChats();renderHistory();renderActiveChat();setPageTitle(c.title);closeMobileMenu();promptBox.focus()}
+function createChat(){const c={id:makeId(),serverId:null,title:"Nouvelle discussion",messages:[],pinned:false,createdAt:Date.now(),updatedAt:Date.now()};chats.unshift(c);activeChatId=c.id;saveChats();renderHistory();renderActiveChat();setPageTitle(c.title);closeMobileMenu();promptBox?.focus()}
 function updateChat(c){c.updatedAt=Date.now();chats.sort((a,b)=>a.pinned!==b.pinned?(a.pinned?-1:1):b.updatedAt-a.updatedAt);saveChats();renderHistory();if(c.id===activeChatId)setPageTitle(c.title)}
 function renderHistory(){const pin=document.getElementById("pinnedHistory"),normal=document.getElementById("normalHistory"),q=document.getElementById("historySearch").value.trim().toLowerCase();pin.replaceChildren();normal.replaceChildren();const filtered=chats.filter(c=>!q||c.title.toLowerCase().includes(q)||c.messages.some(m=>String(m.text||"").toLowerCase().includes(q)));const ps=filtered.filter(c=>c.pinned),ns=filtered.filter(c=>!c.pinned);if(!ps.length)pin.innerHTML='<div class="history-empty">Aucune discussion épinglée.</div>';if(!ns.length)normal.innerHTML='<div class="history-empty">'+(q?"Aucun résultat trouvé.":"Tes nouvelles discussions apparaîtront ici.")+'</div>';ps.forEach(c=>pin.appendChild(createHistoryItem(c)));ns.forEach(c=>normal.appendChild(createHistoryItem(c)))}
 function createHistoryItem(c){const item=document.createElement("div");item.className="history-item"+(c.id===activeChatId?" active":"");const select=document.createElement("button");select.className="history-select";select.type="button";select.textContent=c.title;select.title=c.title;select.onclick=()=>openChat(c.id);const menuBtn=document.createElement("button");menuBtn.className="history-menu-button";menuBtn.type="button";menuBtn.textContent="•••";menuBtn.setAttribute("aria-label","Options de la discussion");menuBtn.onclick=e=>{e.stopPropagation();openMenuId=openMenuId===c.id?null:c.id;renderHistory()};item.append(select,menuBtn);if(openMenuId===c.id){const menu=document.createElement("div");menu.className="history-context";const rename=document.createElement("button");rename.textContent="Renommer";rename.onclick=()=>renameChat(c.id);const pin=document.createElement("button");pin.textContent=c.pinned?"Désépingler":"Épingler";pin.onclick=()=>togglePin(c.id);const del=document.createElement("button");del.className="danger";del.textContent="Supprimer";del.onclick=()=>deleteChat(c.id);menu.append(rename,pin,del);item.appendChild(menu)}return item}
@@ -279,6 +286,7 @@ async function sendMessage(text,options={}){
     addMessage(clean,"user",{messageId:m.id});
   }
 
+  if(!promptBox||!sendBtn){console.error("La barre de saisie est introuvable.");return}
   promptBox.value="";
   promptBox.style.height="auto";
   sending=true;
@@ -408,9 +416,28 @@ async function sendMessage(text,options={}){
     promptBox.focus();
   }
 }
-form.addEventListener("submit",e=>{e.preventDefault();sendMessage(promptBox.value)});promptBox.addEventListener("input",()=>{promptBox.style.height="auto";promptBox.style.height=Math.min(promptBox.scrollHeight,180)+"px"});promptBox.addEventListener("keydown",e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();form.requestSubmit()}});
+if(form&&promptBox&&sendBtn){
+  form.addEventListener("submit",e=>{e.preventDefault();sendMessage(promptBox.value)});
+  promptBox.addEventListener("input",()=>{promptBox.style.height="auto";promptBox.style.height=Math.min(promptBox.scrollHeight,180)+"px"});
+  promptBox.addEventListener("keydown",e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();form.requestSubmit()}});
+}else{console.error("Barre de saisie absente : vérifie #chatForm, #prompt et #sendBtn.")}
 conversation.addEventListener("click",e=>{const b=e.target.closest("[data-prompt]");if(b)sendMessage(b.dataset.prompt)});
-async function checkStatus(){const dot=document.getElementById("statusDot"),label=document.getElementById("statusText");try{const r=await fetch("/status"),d=await r.json();if(!r.ok||!d.success)throw Error("Statut indisponible");if(d.aiConfigured&&d.falixConfigured){dot.classList.remove("offline");label.textContent="IA en ligne · Falix connecté"}else{dot.classList.add("offline");label.textContent="Configuration incomplète"}}catch{dot.classList.add("offline");label.textContent="Connexion indisponible"}}
+async function checkStatus(){
+  const dot=document.getElementById("statusDot"),label=document.getElementById("statusText");
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),8000);
+  label.textContent="Vérification…";
+  try{
+    const r=await fetch("/status",{credentials:"same-origin",cache:"no-store",signal:controller.signal});
+    const d=await r.json();
+    if(!r.ok||!d.success)throw Error("Statut indisponible");
+    if(d.aiConfigured&&d.falixConfigured){dot.classList.remove("offline");label.textContent="IA en ligne · Falix connecté"}
+    else{dot.classList.add("offline");label.textContent="Configuration incomplète"}
+  }catch(e){
+    dot.classList.add("offline");
+    label.textContent=e.name==="AbortError"?"Vérification expirée":"Connexion indisponible";
+  }finally{clearTimeout(timeout)}
+}
 function closeMobileMenu(){document.body.classList.remove("menu-open")}
 function openDemonIa(){
   document.body.classList.add("demon-ia-active");
